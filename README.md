@@ -155,3 +155,11 @@ Replace these placeholders at the top of `asonstock.py`:
 ## License
 
 This project is licensed under **CC BY-NC 4.0** — see the [LICENSE](LICENSE) file for details.
+
+## Tech Stack
+
+- **Automation & Scraping:** Python, Selenium WebDriver, Pillow (PIL), Requests
+- **Workflow Runner:** GitHub Actions (YAML — `workflow_dispatch`)
+- **Backend, Scheduler & Bot Webhook:** Google Apps Script (JavaScript)
+- **Data Ledger & Monthly Dashboard:** Google Sheets
+- **Notifications, Controls & OCR:** Telegram Bot API, Gemini API
