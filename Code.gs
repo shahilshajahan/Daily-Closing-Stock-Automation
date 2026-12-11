@@ -1,17 +1,17 @@
 // ================= CONFIGURATION =================
-// Replace placeholders below with your actual bot token, Gemini API key, and IDs
+// Replace placeholders below with your actual bot token, Gemini API key, custom secret key, and IDs
 const TELEGRAM_BOT_TOKEN = "YOUR_TELEGRAM_BOT_TOKEN";
 const GEMINI_API_KEY = "YOUR_GEMINI_API_KEY";
 const SHEET_NAME = "Daily Data Entry";
 const REPORT_SHEET_NAME = "Monthly Report";
-const SECRET_KEY = "YOUR_INTERNAL_SECRET_KEY";
+const SECRET_KEY = "YOUR_CUSTOM_SECRET_KEY";
 
 const MY_ADMIN_USER_ID = 0; // Replace with numeric Admin Telegram User ID (e.g. 123456789)
 const MY_PRIVATE_GROUP_ID = 0; // Replace with numeric Private Group Chat ID (e.g. -1001234567890)
 
 // Default Settings, Selectors & Schedule Config
 const DEFAULT_CONFIG = {
-  QUANTO_URL: "YOUR_ERP_REPORT_URL",
+  ERP_REPORT_URL: "YOUR_ERP_REPORT_URL",
   USERNAME: "YOUR_ERP_USERNAME",
   PASSWORD: "YOUR_ERP_PASSWORD",
   USER_SEL: "//input[@type='text']",
@@ -189,7 +189,7 @@ function buildStatusView(showPassword, showSelectors) {
   msg += "• <b>GitHub API:</b> " + tokenStatus + "\n\n";
 
   msg += "🔐 <b>ERP CREDENTIALS:</b>\n";
-  msg += "• <b>URL:</b> <code>" + escapeHtml(cfg.QUANTO_URL) + "</code>\n";
+  msg += "• <b>URL:</b> <code>" + escapeHtml(cfg.ERP_REPORT_URL) + "</code>\n";
   msg += "• <b>Username:</b> <code>" + escapeHtml(cfg.USERNAME) + "</code>\n";
   if (showPassword) {
     msg += "• <b>Password:</b> <code>" + escapeHtml(cfg.PASSWORD) + "</code>\n\n";
@@ -909,10 +909,10 @@ function handleAdminConfigCommands(chatId, text) {
 
     if (cmd === "/url") {
       if (arg) {
-        updateConfig("QUANTO_URL", arg);
-        sendTelegramMessage(chatId, "✅ <b>QUANTO_URL</b> updated to: <code>" + escapeHtml(arg) + "</code>", "HTML");
+        updateConfig("ERP_REPORT_URL", arg);
+        sendTelegramMessage(chatId, "✅ <b>ERP_REPORT_URL</b> updated to: <code>" + escapeHtml(arg) + "</code>", "HTML");
       } else {
-        props.setProperty("WAITING_FOR", "QUANTO_URL");
+        props.setProperty("WAITING_FOR", "ERP_REPORT_URL");
         sendTelegramMessage(chatId, "🌐 Send the new <b>ERP URL</b>:", "HTML");
       }
       return true;
