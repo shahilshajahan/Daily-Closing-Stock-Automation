@@ -1,7 +1,7 @@
 name: Daily Stock Report Bot
 
 on:
-  # Triggered via GitHub workflow_dispatch API (from Google Apps Script or manual run)
+  # Controlled dynamically from Telegram / Google Apps Script (Zero GitHub Cron Lag)
   # Supports routing target: group (default), personal, or all
   workflow_dispatch:
     inputs:
