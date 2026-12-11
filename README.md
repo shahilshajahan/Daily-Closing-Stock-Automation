@@ -1,4 +1,6 @@
-# Automated Closing Stock Report System (Setup & Deployment Guide)
+# Automated Closing Stock Report Bot (ERP, Sheets & Telegram) 
+
+## (Setup & Deployment Guide)
 
 A complete step-by-step guide to set up, configure, and run the automated Closing Stock reporting system using **Google Sheets**, **Google Apps Script**, **GitHub Actions (Python + Selenium)**, and **Telegram**.
 
