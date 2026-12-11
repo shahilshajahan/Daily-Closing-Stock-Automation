@@ -1,131 +1,102 @@
-# Automated Closing Stock Report Bot (ERP, Sheets & Telegram) 
+# Automated Closing Stock Report Bot 
+## (ERP, Google Sheets & Telegram)
 
-## (Setup & Deployment Guide)
-
-A complete step-by-step guide to set up, configure, and run the automated Closing Stock reporting system using **Google Sheets**, **Google Apps Script**, **GitHub Actions (Python + Selenium)**, and **Telegram**.
+An end-to-end daily closing stock automation system that logs into any web-based ERP stock report page, dynamically scrapes location-wise stock metrics (supporting **1 to 10+ locations**), captures a dynamically cropped table screenshot, updates a **Google Sheets** ledger and auto-formatted monthly dashboard, and posts reports to **Telegram** — with all system errors routed privately to the Admin DM.
 
 ---
 
-## What This System Does
+## Key Features
 
-- Scrapes location-wise closing stock data dynamically for **1 to 10+ locations** from your ERP report page.
-- Crops the stock report screenshot dynamically to fit the exact number of active location rows.
-- Updates **Daily Data Entry** without touching past dates and dynamically rebuilds **Monthly Report** with live formulas, totals, and auto-hidden empty/future rows.
-- Displays a centered missing-dates popup when opening the spreadsheet.
-- Posts reports to your private Telegram Group and sends **all errors/debug screenshots strictly to the Admin DM** so group members are never confused.
-- Lets the Admin update credentials, URL, selectors, timings, and triggers remotely from Telegram.
-- Supports manual photo upload in Telegram using Gemini OCR as a fallback.
+- **Dynamic Multi-Location Scraping (1 to 10+ Locations):** Automatically detects active location rows and reads each row's location label geometrically to the left of the quantity cell — works whether you have 1 store, 2 branches, or 10+ warehouses.
+- **Dynamic Table Screenshot Cropping:** Captures the full page and crops cleanly from the top-left of the data grid to the bottom-right cell of the last active location row.
+- **Zero GitHub Cron Lag:** Uses **Google Apps Script** time-based triggers + the **GitHub Actions `workflow_dispatch` API** so scheduled reports execute within ~1–1.5 minutes instead of waiting hours in free cron queues.
+- **Smart Schedule, Festival Eve & 8:00 AM Cutoff Logic:**
+  - Runs at a configurable daily time (default `11:45 PM` IST).
+  - Automatically detects **Festival Eve** (the day before major annual & lunar festivals from 2026–2035) and shifts the run past midnight (default `12:05 AM` IST) while logging under the previous business date.
+  - Any run before `08:00 AM` IST logs under yesterday's date; runs from `08:00 AM` IST onwards log under today's date to protect morning shop opening hours.
+- **Two-Tab Google Sheets Automation:**
+  - `Daily Data Entry`: Raw ledger that dynamically expands or shrinks rows for the target date to match incoming locations without touching historical dates.
+  - `Monthly Report`: Protected viewing dashboard (with cell `A2` unlocked as a calendar month picker) that links populated rows via live formulas, adds bold `Total` rows, and **auto-hides unfilled/missed/future rows** without deleting them.
+- **On-Open Missing-Dates Popup & Telegram `/missing` Audit:**
+  - Opening the Google Sheet shows a centered popup summarizing any missing dates in the current month up to yesterday.
+  - Telegram `/missing` command (available to both group members and admin) provides an interactive Year & Month picker showing missing dates up to the current month.
+- **Private Admin-Only Error Routing & Remote Controls:**
+  - Login failures, empty tables, crop issues, or script crashes are sent **only to the Admin DM** with a debug screenshot — never to the group.
+  - Admin can update ERP URL, credentials, selectors, schedules, and run instant tests (`Personal Only`, `Group Only`, or `All`) directly from Telegram.
+- **Manual Gemini AI Photo Fallback:** Uploading a closing stock screenshot photo in Telegram extracts all location rows via Gemini OCR and updates the sheet automatically.
 
 ---
 
 ## Repository Files Overview
 
-| File Path in GitHub Repo | Purpose | Secret / Placeholder Edits Needed? |
+| File Path in GitHub Repo | Purpose | Values to Customize Before Use |
 | :--- | :--- | :--- |
-| `Closing_Stock_Report_Template.xlsx` | Blank Google Sheets template (`Monthly Report` & `Daily Data Entry`) | No (import into Google Sheets first) |
-| `Code.gs` | Google Apps Script backend, scheduler, Telegram webhook & sheet builder | Yes (replace config constants at top) |
-| `asonstock.py` | Python Selenium scraper, dynamic cropper & Telegram reporter | Yes (replace config constants at top) |
-| `.github/workflows/main.yml` | GitHub Actions workflow (`workflow_dispatch` runner) | No (unless changing branch/file names) |
-| `requirements.txt` | Python dependencies (`selenium`, `requests`, `pillow`) | No |
-| `README.md` | Project documentation | No |
+| `Closing_Stock_Report_Template.xlsx` | Blank Google Sheets template (`Monthly Report` & `Daily Data Entry`) | Import into Google Sheets first |
+| `Code.gs` | Google Apps Script backend, scheduler, Telegram webhook & sheet builder | Bot Token, Gemini Key, Secret Key, Chat/User IDs, ERP & GitHub details |
+| `asonstock.py` | Python Selenium scraper, dynamic cropper & Telegram reporter | Bot Token, Chat/User IDs, Web App URL, Secret Key, fallback ERP details |
+| `.github/workflows/main.yml` | GitHub Actions workflow (`workflow_dispatch` runner) | None (unless changing branch or script name) |
+| `requirements.txt` | Python dependencies (`selenium`, `requests`, `pillow`) | None |
+| `LICENSE` | CC BY-NC 4.0 License | None |
 
 ---
 
 ## Step 1: Create Telegram Bot & Get Bot Token + Chat IDs
 
 1. Open Telegram, search for **`@BotFather`**, and send `/newbot`.
-2. Follow the prompts to name your bot and choose a username ending in `bot`.
-3. Copy the **HTTP API Token** given by `@BotFather` (example format: `123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ`). Keep this secret.
-4. Get your **Admin Telegram User ID** (numeric ID, e.g., `987654321`) by messaging `@userinfobot` or checking bot update logs.
-5. Create a **Private Telegram Group**, add your bot to the group, promote the bot to **Admin**, send a message in the group, and obtain the numeric **Group Chat ID** (supergroups start with `-100`, e.g., `-1001234567890`).
+2. Follow the prompts to set a display name and a username ending in `bot`.
+3. Copy the **HTTP API Token** provided by `@BotFather` (example: `123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ`). Keep this private.
+4. Get your numeric **Admin Telegram User ID** (e.g., `987654321`) by messaging `@userinfobot`.
+5. Create a **Private Telegram Group**, add your bot to the group, promote the bot to **Admin**, send one message in the group, and get the numeric **Group Chat ID** (supergroups start with `-100`, e.g., `-1001234567890`).
 
 ---
 
 ## Step 2: Create GitHub Personal Access Token (PAT)
 
 1. Log in to **GitHub.com**, click your **Profile Picture** (top right) > **Settings**.
-2. Scroll down the left sidebar to **Developer settings** > **Personal access tokens** > **Tokens (classic)**.
+2. In the left sidebar, scroll to **Developer settings** > **Personal access tokens** > **Tokens (classic)**.
 3. Click **Generate new token** > **Generate new token (classic)**.
-4. Enter a **Note** (e.g., `Stock Bot Trigger`), set **Expiration** to **No expiration**, and check **`workflow`** (this automatically selects `repo` scopes needed for private repos and workflow dispatches).
-5. Click **Generate token** at the bottom and **immediately copy** the generated token (`ghp_...`). You will save this via Telegram `/github_token` later.
+4. Add a **Note** (e.g., `Stock Report Trigger`), set **Expiration** to **No expiration**, and check **`workflow`** (which also selects `repo` scopes needed to trigger workflows on a private repository).
+5. Click **Generate token** at the bottom and **copy the token immediately** (`ghp_...`). You will save this via Telegram `/github_token` in Step 6.
 
 ---
 
 ## Step 3: Set Up the Google Sheet from the Template
 
 1. Download **`Closing_Stock_Report_Template.xlsx`** from this repository.
-2. Go to **Google Sheets** (`sheets.google.com`) > **File** > **Import** > **Upload** > select `Closing_Stock_Report_Template.xlsx` > choose **Create new spreadsheet** > **Import data**.
-3. Open the newly created Google Sheet and verify both tabs exist:
+2. Open **Google Sheets** (`sheets.google.com`) > **File** > **Import** > **Upload** > select `Closing_Stock_Report_Template.xlsx` > choose **Create new spreadsheet** > **Import data**.
+3. Verify that both tabs exist in the new spreadsheet:
    - `Monthly Report`
    - `Daily Data Entry`
-4. Format cell **`A2`** on `Monthly Report` as a Date (`Format` > `Number` > `Custom date and time` > `Month Year` / `mmmm yyyy`) and set **Data validation** (`Data` > `Data validation` > `Is valid date`) so double-clicking `A2` opens a calendar picker.
-5. *(Optional)* Protect `Monthly Report` (`Data` > `Protect sheets and ranges`) and add **`A2`** under **Except certain cells** so users can switch months safely.
+4. On `Monthly Report`, format cell **`A2`** as a Date (**Format** > **Number** > **Custom date and time** > `Month Year` / `mmmm yyyy`) and add **Data validation** (**Data** > **Data validation** > **Is valid date**) so double-clicking `A2` opens a calendar picker.
+5. *(Recommended)* Protect `Monthly Report` (**Data** > **Protect sheets and ranges**) and select **Except certain cells** > **`A2`** so team members can switch months without accidentally editing formulas.
 
 ---
 
-## Step 4: What to Fill Before Copying `Code.gs`
+## Step 4: Configure & Deploy `Code.gs` in Google Apps Script
 
-Before copying `Code.gs`, prepare these values to replace in the top configuration block:
+### What to Fill in `Code.gs` Before Saving
+Replace these placeholders in the top configuration section of `Code.gs`:
 
-- `TELEGRAM_BOT_TOKEN`: Bot token from `@BotFather`.
-- `GEMINI_API_KEY`: API key from Google AI Studio (used only when someone uploads a stock photo manually in Telegram).
-- `SECRET_KEY`: A private secret string (e.g., `MY_PRIVATE_STOCK_KEY_2026`) used by `asonstock.py` to authenticate `GET` and `POST` calls to your Apps Script Web App.
-- `MY_ADMIN_USER_ID`: Numeric Telegram User ID of the Admin.
-- `MY_PRIVATE_GROUP_ID`: Numeric Telegram Chat ID of the report group (e.g., `-100...`).
+- `TELEGRAM_BOT_TOKEN`: Your `@BotFather` token.
+- `GEMINI_API_KEY`: Your Google AI Studio API key (for manual screenshot photo OCR).
+- `SECRET_KEY`: Any custom private secret string of your choice (e.g., `MY_CUSTOM_SECRET_KEY_2026`) — must match `SECRET_KEY` in `asonstock.py`.
+- `MY_ADMIN_USER_ID`: Your numeric Admin Telegram User ID.
+- `MY_PRIVATE_GROUP_ID`: Your numeric Private Telegram Group ID (e.g., `-1001234567890`).
 - `DEFAULT_CONFIG`:
-  - `QUANTO_URL`: Your stock report URL.
+  - `ERP_REPORT_URL`: URL of your web ERP's stock report page.
   - `USERNAME` & `PASSWORD`: Your ERP login credentials.
+  - Selectors (`USER_SEL`, `PASS_SEL`, `ALL_BTN_SEL`, `STOCK_LOC_SEL`, `GRID_CONTAINER_ID`, `ROW_BASE_XPATH`, `CROP_BOTTOM_RIGHT_XPATH`): Adjust to match your ERP's HTML/XPath elements (or update live later by pasting element HTML/XPath into Admin DM).
   - `GITHUB_OWNER`: Your GitHub username or organization name.
-  - `GITHUB_REPO`: Your GitHub repository name (e.g., `Zap-Stock-Bot`).
-  - `GITHUB_WORKFLOW`: `main.yml`
-  - `GITHUB_BRANCH`: `main`
+  - `GITHUB_REPO`: Your GitHub repository name.
 
-### How to Add & Deploy `Code.gs` in Google Sheets
-
-1. In your Google Sheet, click **Extensions** > **Apps Script**.
-2. Delete any existing code in `Code.gs`, paste your filled `Code.gs` code, and click **Save** (floppy disk icon).
-3. **Deploy as Web App:**
-   - Click **Deploy** (top right) > **New deployment**.
-   - Click the **gear icon** next to *Select type* > choose **Web app**.
-   - Set **Description** (e.g., `Stock Bot v1`), **Execute as**: **Me**, and **Who has access**: **Anyone** (required so Telegram webhooks and GitHub Actions can reach the endpoint; access is guarded by `SECRET_KEY` and `MY_ADMIN_USER_ID` / `MY_PRIVATE_GROUP_ID`).
-   - Click **Deploy**, authorize permissions if prompted, and **copy the Web App URL** ending in `/exec`.
-4. **Connect Telegram Webhook to the Web App URL:**
-   - Open this URL in your browser (replacing `<BOT_TOKEN>` and `<WEB_APP_URL>`):
-     `https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=<WEB_APP_URL>`
-   - Confirm the response shows `"ok":true`.
-5. **Initialize Sheet Triggers & Telegram Menus:**
-   - Reload your Google Sheet.
-   - Click **🛠️ Advanced Settings** > **⚙️ Setup Triggers & Commands** and approve permissions.
-
----
-
-## Step 5: What to Fill Before Copying `asonstock.py` & `main.yml`
-
-Before copying `asonstock.py`, prepare these values to replace at the top of the script:
-
-- `GROUP_CHAT_ID`: Same private Telegram group ID as `MY_PRIVATE_GROUP_ID` (string, e.g., `"-1001234567890"`).
-- `ADMIN_CHAT_ID`: Same admin Telegram user ID as `MY_ADMIN_USER_ID` (string, e.g., `"987654321"`).
-- `BOT_TOKEN`: Same `@BotFather` token as `TELEGRAM_BOT_TOKEN`.
-- `WEB_APP_URL`: The `/exec` Web App URL copied in Step 4.
-- `SECRET_KEY`: The exact same `SECRET_KEY` string used in `Code.gs`.
-- `CONFIG` fallback values: `QUANTO_URL`, `USERNAME`, and `PASSWORD` (used only if the live config fetch from Apps Script fails; live Telegram updates override them at runtime).
-
-For **`main.yml`** and **`requirements.txt`**:
-- No secrets are stored in `main.yml` or `requirements.txt`.
-- `main.yml` uses `workflow_dispatch` (no static `cron` schedule, preventing GitHub cron queue delays).
-
-### Where to Save Each File in GitHub
-
-1. Open your GitHub repository (`https://github.com/<GITHUB_OWNER>/<GITHUB_REPO>`).
-2. Create **`requirements.txt`** in the repository root (`Add file` > `Create new file` > name it `requirements.txt` > paste `selenium`, `requests`, `pillow` > commit).
-3. Create **`asonstock.py`** in the repository root (`Add file` > `Create new file` > name it `asonstock.py` > paste filled Python code > commit).
-4. Create **`.github/workflows/main.yml`** inside the workflows folder (`Add file` > `Create new file` > type `.github/workflows/main.yml` so GitHub creates the `.github` and `workflows` folders automatically > paste `main.yml` > commit).
-
----
-
-## Step 6: Save GitHub Token via Telegram & Test
-
-1. In your private Telegram DM with your bot, send:
-   `/github_token <YOUR_GITHUB_PAT>`
-2. Send `/status` to verify timings (`11:45 PM` daily, `12:05 AM` festival eve), `GitHub API: ✅ Connected`, and credentials (password and selectors stay hidden until toggled).
-3. Send `/run_now` and tap **👤 Personal Only** to run a private test first. Confirm the cropped screenshot arrives in your DM and the Google Sheet updates cleanly before running for the group.
+### How to Deploy `Code.gs`
+1. In your Google Sheet, go to **Extensions** > **Apps Script**.
+2. Delete any placeholder code in `Code.gs`, paste your configured `Code.gs` code, and click **Save** (floppy disk icon).
+3. Click **Deploy** (top right) > **New deployment**.
+4. Click the **gear icon** next to *Select type* > select **Web app**.
+5. Set **Description** (e.g., `v1`), **Execute as**: **Me**, and **Who has access**: **Anyone** (required for Telegram webhooks and GitHub Actions requests; protected by `SECRET_KEY` and user/chat ID checks).
+6. Click **Deploy**, authorize permissions when prompted, and **copy the Web App URL** ending in `/exec`.
+   *(Important: Whenever you edit `Code.gs` in the future, always deploy via **Deploy > Manage deployments > Edit (Pencil) > Version: New version > Deploy** so changes go live.)*
+7. **Connect Telegram Webhook:** Open this URL in any browser (replacing `<BOT_TOKEN>` and `<WEB_APP_URL>`):
+   ```text
+   [https://api.telegram.org/bot](https://api.telegram.org/bot)<BOT_TOKEN>/setWebhook?url=<WEB_APP_URL>
