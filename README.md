@@ -1,5 +1,4 @@
-# Automated Closing Stock Report Bot 
-## (ERP, Google Sheets & Telegram)
+# Automated Closing Stock Report Bot (ERP, Google Sheets & Telegram)
 
 An end-to-end daily closing stock automation system that logs into any web-based ERP stock report page, dynamically scrapes location-wise stock metrics (supporting **1 to 10+ locations**), captures a dynamically cropped table screenshot, updates a **Google Sheets** ledger and auto-formatted monthly dashboard, and posts reports to **Telegram** — with all system errors routed privately to the Admin DM.
 
@@ -98,5 +97,61 @@ Replace these placeholders in the top configuration section of `Code.gs`:
 6. Click **Deploy**, authorize permissions when prompted, and **copy the Web App URL** ending in `/exec`.
    *(Important: Whenever you edit `Code.gs` in the future, always deploy via **Deploy > Manage deployments > Edit (Pencil) > Version: New version > Deploy** so changes go live.)*
 7. **Connect Telegram Webhook:** Open this URL in any browser (replacing `<BOT_TOKEN>` and `<WEB_APP_URL>`):
-   ```text
-   [https://api.telegram.org/bot](https://api.telegram.org/bot)<BOT_TOKEN>/setWebhook?url=<WEB_APP_URL>
+   `[https://api.telegram.org/bot](https://api.telegram.org/bot)<BOT_TOKEN>/setWebhook?url=<WEB_APP_URL>`
+   Confirm the browser displays `{"ok":true,"result":true,...}`.
+8. **Initialize Triggers & Menus:** Reload your Google Sheet, then click **🛠️ Advanced Settings** > **⚙️ Setup Triggers & Commands** in the top menu bar.
+
+---
+
+## Step 5: Configure & Upload GitHub Repository Files
+
+### What to Fill in `asonstock.py` Before Committing
+Replace these placeholders at the top of `asonstock.py`:
+
+- `GROUP_CHAT_ID`: Same private Telegram group ID as `MY_PRIVATE_GROUP_ID` (as a string, e.g., `"-1001234567890"`).
+- `ADMIN_CHAT_ID`: Same admin Telegram user ID as `MY_ADMIN_USER_ID` (as a string, e.g., `"987654321"`).
+- `BOT_TOKEN`: Same `@BotFather` token as `TELEGRAM_BOT_TOKEN`.
+- `WEB_APP_URL`: The `/exec` Web App URL copied in Step 4.
+- `SECRET_KEY`: The exact same custom `SECRET_KEY` string set in `Code.gs`.
+- `CONFIG` fallback values: `ERP_REPORT_URL`, `USERNAME`, and `PASSWORD` (used only if the live fetch from Apps Script fails; live updates via Telegram override these automatically).
+
+### Where to Place Each File in Your Private GitHub Repository
+1. **`requirements.txt`** (repository root): Create via **Add file > Create new file**, name it `requirements.txt`, paste `selenium`, `requests`, `pillow`, and commit.
+2. **`asonstock.py`** (repository root): Create via **Add file > Create new file**, name it `asonstock.py`, paste your configured Python code, and commit.
+3. **`.github/workflows/main.yml`** (inside workflows folder): Create via **Add file > Create new file**, type `.github/workflows/main.yml` as the filename (GitHub creates the `.github` and `workflows` folders automatically), paste the `main.yml` workflow code, and commit.
+
+---
+
+## Step 6: Save GitHub Token via Telegram & Run a Private Test
+
+1. Open a private DM with your Telegram bot and send:
+   `/github_token <YOUR_GITHUB_PAT>`
+2. Send `/status` to confirm schedules (`11:45 PM` daily, `12:05 AM` festival eve), `GitHub API: ✅ Connected`, and credentials (password and selectors stay hidden until toggled via inline buttons).
+3. Send `/run_now` and tap **👤 Personal Only** to run a private test first. Verify that the cropped stock screenshot arrives in your DM and both Google Sheet tabs update cleanly before running for the group.
+
+---
+
+## Telegram Commands Reference
+
+### Group Menu (`GROUP_CHAT_ID`)
+- `/missing` — Interactive Year & Month picker displaying missing stock report dates up to the current month.
+
+### Admin Private DM Menu (`ADMIN_CHAT_ID`)
+- `/status` — View schedule, next run time, and masked credentials/selectors (with Show/Hide inline toggles).
+- `/run_now` — Trigger an immediate report (`Personal Only`, `Group Only`, or `All`).
+- `/missing` — Check missing stock report dates by Year & Month.
+- `/run_at` — Schedule a one-time custom run for today/tonight only.
+- `/cancel_override` — Cancel today's `/run_at` override and restore normal/festival schedule.
+- `/set_time` — Permanently change daily run time (e.g., `11:45 PM`).
+- `/festival_time` — Permanently change Festival Eve late-night run time (e.g., `12:05 AM`).
+- `/username` — Update ERP login username in `ScriptProperties`.
+- `/password` — Update ERP login password in `ScriptProperties`.
+- `/github_token` — Update GitHub Personal Access Token.
+- `/url` — Update ERP report URL.
+- `/reset_selectors` — Reset all 7 web selectors to defaults (keeps token and timings safe).
+
+---
+
+## License
+
+This project is licensed under **CC BY-NC 4.0** — see the [LICENSE](LICENSE) file for details.
