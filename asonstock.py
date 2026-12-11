@@ -22,13 +22,13 @@ SEND_TARGET = os.environ.get("SEND_TARGET", "group").strip().lower()
 if SEND_TARGET not in ("personal", "group", "all"):
     SEND_TARGET = "group"
 
-# Replace with your deployed Google Apps Script Web App URL and internal secret key
+# Replace with your deployed Google Apps Script Web App URL and custom internal secret key
 WEB_APP_URL = "YOUR_GOOGLE_APPS_SCRIPT_WEB_APP_URL"
-SECRET_KEY = "YOUR_INTERNAL_SECRET_KEY"
+SECRET_KEY = "YOUR_CUSTOM_SECRET_KEY"
 
 # Default Fallback Config (Live values from Apps Script PropertiesService override these)
 CONFIG = {
-    "QUANTO_URL": "YOUR_ERP_REPORT_URL",
+    "ERP_REPORT_URL": "YOUR_ERP_REPORT_URL",
     "USERNAME": "YOUR_ERP_USERNAME",
     "PASSWORD": "YOUR_ERP_PASSWORD",
     "USER_SEL": "//input[@type='text']",
@@ -43,14 +43,14 @@ CONFIG = {
 def send_admin_error(error_html, photo_path=None):
     """Sends errors & debug screenshots ONLY to Admin DM — NEVER to the Group."""
     try:
-        msg_url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+        msg_url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){BOT_TOKEN}/sendMessage"
         requests.post(
             msg_url,
             json={"chat_id": ADMIN_CHAT_ID, "text": error_html, "parse_mode": "HTML"},
             timeout=15
         )
         if photo_path and os.path.exists(photo_path):
-            photo_url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
+            photo_url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){BOT_TOKEN}/sendPhoto"
             with open(photo_path, "rb") as img_f:
                 requests.post(
                     photo_url,
@@ -150,7 +150,7 @@ driver.execute_cdp_cmd("Page.setDeviceMetricsOverride", {
 wait = WebDriverWait(driver, 15)
 
 try:
-    driver.get(CONFIG["QUANTO_URL"])
+    driver.get(CONFIG["ERP_REPORT_URL"])
     time.sleep(3)
 
     wait.until(EC.presence_of_element_located(by_type(CONFIG["USER_SEL"]))).send_keys(CONFIG["USERNAME"])
@@ -322,7 +322,7 @@ try:
         else:
             target_chat_ids = [GROUP_CHAT_ID]
 
-        url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
+        url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){BOT_TOKEN}/sendPhoto"
         for target_id in target_chat_ids:
             with open(screenshot_path, "rb") as image_file:
                 files = {"photo": image_file}
