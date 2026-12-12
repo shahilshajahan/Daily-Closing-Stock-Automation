@@ -168,9 +168,11 @@ Replace these placeholders at the top of `asonstock.py`:
 
 ---
 
-## License
+## 📜 License
 
 This project is licensed under **CC BY-NC 4.0** — see the [LICENSE](LICENSE) file for details.
+
+---
 
 ## Tech Stack
 
