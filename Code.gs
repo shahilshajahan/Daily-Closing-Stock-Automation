@@ -6,7 +6,7 @@ const SHEET_NAME = "Daily Data Entry";
 const REPORT_SHEET_NAME = "Monthly Report";
 const SECRET_KEY = "YOUR_CUSTOM_SECRET_KEY";
 
-const MY_ADMIN_USER_ID = 0; // Replace with numeric Admin Telegram User ID (e.g. 123456789)
+const MY_ADMIN_USER_ID = 0;    // Replace with numeric Admin Telegram User ID (e.g. 123456789)
 const MY_PRIVATE_GROUP_ID = 0; // Replace with numeric Private Group Chat ID (e.g. -1001234567890)
 
 // Default Settings, Selectors & Schedule Config
@@ -21,14 +21,17 @@ const DEFAULT_CONFIG = {
   GRID_CONTAINER_ID: "gridResultContainer",
   ROW_BASE_XPATH: '//*[@id="gridResultContainer"]/div/div[5]/div[3]/div',
   CROP_BOTTOM_RIGHT_XPATH: '//*[@id="gridResultContainer"]/div/div[5]/div[3]/div/div[3]/div[5]',
-  // Dynamic Timing & GitHub Trigger Settings
-  DAILY_TIME: "23:45",         // Default Normal Days: 11:45 PM IST
-  FESTIVAL_TIME: "00:05",      // Default Festival Eve: 12:05 AM IST (logs previous Eve business date)
+  // Dynamic Timing, Alerts, API Keys & GitHub Trigger Settings
+  DAILY_TIME: "23:45",           // Default Normal Days: 11:45 PM IST
+  FESTIVAL_TIME: "00:05",        // Default Festival Eve: 12:05 AM IST (logs previous Eve business date)
+  GROUP_ALERTS_ENABLED: "false", // Default OFF (Admin DM Only); toggle anytime via /timings or /group_alerts
+  GEMINI_API_KEY: GEMINI_API_KEY,
+  PRIVATE_GROUP_ID: String(MY_PRIVATE_GROUP_ID),
   GITHUB_OWNER: "YOUR_GITHUB_USERNAME_OR_ORG",
   GITHUB_REPO: "YOUR_GITHUB_REPOSITORY_NAME",
   GITHUB_WORKFLOW: "main.yml",
   GITHUB_BRANCH: "main",
-  GITHUB_TOKEN: ""             // Set via Telegram /github_token or ScriptProperties
+  GITHUB_TOKEN: ""               // Set privately via Telegram /secrets -> Set GitHub Token
 };
 
 const SELECTOR_KEYS = [
@@ -39,8 +42,7 @@ const SELECTOR_KEYS = [
 // Fixed Annual Festival Dates (Every Year): New Year (Jan 1) & Christmas (Dec 25)
 const FIXED_FESTIVALS_MM_DD = ["01-01", "12-25"];
 
-// Yearly Major Indian / South Indian Festival Dates (2026 - 2035)
-// Pongal, Ramzan (Eid-ul-Fitr), Bakrid (Eid-ul-Adha), Diwali
+// Yearly Major Annual / Lunar Festival Dates (2026 - 2035)
 const YEARLY_FESTIVALS_YYYY_MM_DD = [
   "2026-01-15", "2026-03-21", "2026-05-28", "2026-11-08",
   "2027-01-15", "2027-03-10", "2027-05-17", "2027-10-29",
@@ -75,6 +77,12 @@ function getConfig() {
   return cfg;
 }
 
+function getPrivateGroupId() {
+  const raw = getConfig().PRIVATE_GROUP_ID;
+  const num = Number(raw);
+  return (!isNaN(num) && num !== 0) ? num : MY_PRIVATE_GROUP_ID;
+}
+
 function updateConfig(key, value) {
   PropertiesService.getScriptProperties().setProperty(key, value);
 }
@@ -103,18 +111,43 @@ function sendTelegramMessage(chatId, text, parseMode, replyMarkup) {
   if (parseMode) payload.parse_mode = parseMode;
   if (replyMarkup) payload.reply_markup = replyMarkup;
 
-  UrlFetchApp.fetch(url, {
+  const res = UrlFetchApp.fetch(url, {
     method: "post",
     contentType: "application/json",
     payload: JSON.stringify(payload),
     muteHttpExceptions: true
   });
+
+  try {
+    const json = JSON.parse(res.getContentText());
+    if (json && json.ok && json.result && json.result.message_id) {
+      return json.result.message_id;
+    }
+  } catch (e) {}
+  return null;
 }
 
-function answerCallbackQuery(callbackQueryId, text) {
+function deleteTelegramMessage(chatId, messageId) {
+  const url = "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/deleteMessage";
+  try {
+    const res = UrlFetchApp.fetch(url, {
+      method: "post",
+      contentType: "application/json",
+      payload: JSON.stringify({ chat_id: chatId, message_id: messageId }),
+      muteHttpExceptions: true
+    });
+    const json = JSON.parse(res.getContentText());
+    return !!(json && json.ok);
+  } catch (e) {
+    return false;
+  }
+}
+
+function answerCallbackQuery(callbackQueryId, text, showAlert) {
   const url = "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/answerCallbackQuery";
   const payload = { callback_query_id: callbackQueryId };
   if (text) payload.text = text;
+  if (showAlert) payload.show_alert = true;
   UrlFetchApp.fetch(url, {
     method: "post",
     contentType: "application/json",
@@ -136,6 +169,619 @@ function editTelegramMessage(chatId, messageId, text, parseMode, replyMarkup) {
   });
 }
 
+// ---------------- ADMIN FOLDER MENUS: /timings & /secrets ----------------
+
+function buildTimingsFolderView() {
+  const props = PropertiesService.getScriptProperties();
+  const cfg = getConfig();
+  const nextInfo = props.getProperty("NEXT_SCHEDULED_INFO") || "Not scheduled yet";
+  const isAlertsOn = (String(cfg.GROUP_ALERTS_ENABLED).toLowerCase() === "true");
+
+  let msg = "⏰ <b>TIMINGS & ALERTS SETTINGS</b>\n\n";
+  msg += "• <b>Daily Time:</b> <code>" + formatTime12h(cfg.DAILY_TIME) + " (" + cfg.DAILY_TIME + ")</code>\n";
+  msg += "• <b>Festival Eve Time:</b> <code>" + formatTime12h(cfg.FESTIVAL_TIME) + " (" + cfg.FESTIVAL_TIME + ")</code>\n";
+  msg += "• <b>Next Run:</b> <code>" + escapeHtml(nextInfo) + "</code>\n";
+  msg += "• <b>Group Alerts:</b> " + (isAlertsOn ? "🔔 ON (Group + Admin)" : "🔕 OFF (Admin Only)") + "\n\n";
+  msg += "Select an option below to update:";
+
+  const kb = {
+    inline_keyboard: [
+      [
+        { text: "🕒 Set Daily Time", callback_data: "cfg_prompt:DAILY_TIME" },
+        { text: "🎉 Set Festival Time", callback_data: "cfg_prompt:FESTIVAL_TIME" }
+      ],
+      [
+        {
+          text: isAlertsOn ? "🔔 Group Alerts: ON (Tap to Change)" : "🔕 Group Alerts: OFF (Tap to Change)",
+          callback_data: "cfg_open:group_alerts"
+        }
+      ],
+      [
+        { text: "✖️ Close", callback_data: "cfg_close:timings" }
+      ]
+    ]
+  };
+  return { text: msg, keyboard: kb };
+}
+
+function buildSecretsFolderView() {
+  const cfg = getConfig();
+  const tokenStatus = cfg.GITHUB_TOKEN ? "✅ Connected" : "❌ Not Set";
+  const geminiStatus = cfg.GEMINI_API_KEY ? "✅ Set (Hidden)" : "❌ Not Set";
+  let sheetTitle = "Unknown";
+  try {
+    sheetTitle = SpreadsheetApp.getActiveSpreadsheet().getName();
+  } catch (e) {}
+
+  let msg = "🔐 <b>PRIVATE CONFIG & SECRETS</b>\n\n";
+  msg += "• <b>ERP Username:</b> <code>" + escapeHtml(cfg.USERNAME) + "</code>\n";
+  msg += "• <b>ERP Password:</b> <code>••••••••</code> <i>(Hidden)</i>\n";
+  msg += "• <b>ERP Report URL:</b> <code>" + escapeHtml(cfg.ERP_REPORT_URL) + "</code>\n";
+  msg += "• <b>Gemini API Key:</b> " + geminiStatus + "\n";
+  msg += "• <b>Private Group ID:</b> <code>" + escapeHtml(String(getPrivateGroupId())) + "</code>\n";
+  msg += "• <b>GitHub Repo:</b> <code>" + escapeHtml(cfg.GITHUB_OWNER + "/" + cfg.GITHUB_REPO) + "</code> (<code>" + escapeHtml(cfg.GITHUB_BRANCH) + "</code>)\n";
+  msg += "• <b>GitHub Token:</b> " + tokenStatus + "\n";
+  msg += "• <b>Sheet Title:</b> <code>" + escapeHtml(sheetTitle) + "</code>\n";
+  msg += "• <b>Active Selectors:</b> <i>7 configured</i>\n\n";
+  msg += "Select an option below to update:";
+
+  const kb = {
+    inline_keyboard: [
+      [
+        { text: "👤 Update Username", callback_data: "cfg_prompt:USERNAME" },
+        { text: "🔑 Update Password", callback_data: "cfg_prompt:PASSWORD" }
+      ],
+      [
+        { text: "🔐 Set GitHub Token", callback_data: "cfg_prompt:GITHUB_TOKEN" },
+        { text: "🌐 Update URL", callback_data: "cfg_prompt:ERP_REPORT_URL" }
+      ],
+      [
+        { text: "✨ Gemini API Key", callback_data: "cfg_prompt:GEMINI_API_KEY" },
+        { text: "👥 Group Chat ID", callback_data: "cfg_prompt:PRIVATE_GROUP_ID" }
+      ],
+      [
+        { text: "🐙 GitHub Owner", callback_data: "cfg_prompt:GITHUB_OWNER" },
+        { text: "📦 GitHub Repo", callback_data: "cfg_prompt:GITHUB_REPO" }
+      ],
+      [
+        { text: "🌿 GitHub Branch", callback_data: "cfg_prompt:GITHUB_BRANCH" },
+        { text: "📄 Sheet Title", callback_data: "cfg_prompt:SHEET_TITLE" }
+      ],
+      [
+        { text: "🔄 Reset Selectors to Default", callback_data: "cfg_prompt:RESET_SELECTORS" }
+      ],
+      [
+        { text: "✖️ Close", callback_data: "cfg_close:secrets" }
+      ]
+    ]
+  };
+  return { text: msg, keyboard: kb };
+}
+
+// ---------------- MONTHLY TELEGRAM PHOTO REGISTRY (FOR /sync_now) ----------------
+
+function getPhotoRegKeyForDate(dateStr) {
+  if (!dateStr || !/^\d{2}-\d{2}-\d{4}$/.test(dateStr)) return null;
+  const parts = dateStr.split("-");
+  return "PHOTO_REG_" + parts[2] + "_" + parts[1];
+}
+
+function savePhotoRecordForDate(dateStr, fileId, targetMode) {
+  const propKey = getPhotoRegKeyForDate(dateStr);
+  if (!propKey || !fileId) return;
+  const props = PropertiesService.getScriptProperties();
+  let map = {};
+  try {
+    map = JSON.parse(props.getProperty(propKey) || "{}");
+  } catch (e) {
+    map = {};
+  }
+  map[dateStr] = {
+    file_id: String(fileId),
+    target: String(targetMode || "group"),
+    ts: Date.now()
+  };
+  props.setProperty(propKey, JSON.stringify(map));
+}
+
+function getPhotoRecordForDate(dateStr) {
+  const propKey = getPhotoRegKeyForDate(dateStr);
+  if (!propKey) return null;
+  const props = PropertiesService.getScriptProperties();
+  try {
+    const map = JSON.parse(props.getProperty(propKey) || "{}");
+    return map[dateStr] || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function deletePhotoRecordForDate(dateStr) {
+  const propKey = getPhotoRegKeyForDate(dateStr);
+  if (!propKey) return;
+  const props = PropertiesService.getScriptProperties();
+  try {
+    const map = JSON.parse(props.getProperty(propKey) || "{}");
+    if (map[dateStr]) {
+      delete map[dateStr];
+      props.setProperty(propKey, JSON.stringify(map));
+    }
+  } catch (e) {}
+}
+
+function getSheetRowsForDate(targetDateStr) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_NAME);
+  if (!sheet) return [];
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  const vals = sheet.getRange(2, 1, lastRow - 1, 7).getValues();
+  const rows = [];
+  for (let i = 0; i < vals.length; i++) {
+    if (normalizeSheetDate(vals[i][0]) === targetDateStr) {
+      const qtyVal = vals[i][2];
+      const hasNumericQty = qtyVal !== "" && qtyVal !== null && !isNaN(Number(qtyVal));
+      if (hasNumericQty) {
+        rows.push({
+          location: String(vals[i][1] || "").trim(),
+          closing_qty: Number(vals[i][2]) || 0,
+          cost_wo_tax: Number(vals[i][3]) || 0,
+          cost_w_tax: Number(vals[i][4]) || 0,
+          sale_wo_tax: Number(vals[i][5]) || 0,
+          sale_w_tax: Number(vals[i][6]) || 0
+        });
+      }
+    }
+  }
+  return rows;
+}
+
+// ---------------- /sync_now INTERACTIVE PICKER & DIAGNOSIS ENGINE (ADMIN ONLY) ----------------
+
+function buildSyncYearKeyboard() {
+  const nowParts = getIstNowParts();
+  const currYear = nowParts.year;
+  const todayStr = getCurrentBusinessDateStr();
+  const sheetYears = getFilledDatesMap().years;
+
+  const yearSet = {};
+  for (let i = 0; i < sheetYears.length; i++) {
+    if (sheetYears[i] <= currYear) {
+      yearSet[sheetYears[i]] = true;
+    }
+  }
+  yearSet[currYear] = true;
+
+  const sortedYears = Object.keys(yearSet).map(Number).sort();
+  const rows = [
+    [{ text: "⚡ Check Today (" + todayStr + ")", callback_data: "sync_dt:" + todayStr }]
+  ];
+
+  for (let i = 0; i < sortedYears.length; i += 3) {
+    const row = [];
+    for (let j = i; j < i + 3 && j < sortedYears.length; j++) {
+      row.push({
+        text: "📆 " + sortedYears[j],
+        callback_data: "sync_yr:" + sortedYears[j]
+      });
+    }
+    rows.push(row);
+  }
+  rows.push([{ text: "✖️ Close", callback_data: "cfg_close:sync" }]);
+  return { inline_keyboard: rows };
+}
+
+function buildSyncMonthKeyboard(year) {
+  const nowParts = getIstNowParts();
+  const currYear = nowParts.year;
+  const currMonth = nowParts.month - 1;
+
+  const maxMonth = (year < currYear) ? 11 : (year === currYear ? currMonth : -1);
+  const rows = [];
+  let row = [];
+
+  for (let mIdx = 0; mIdx <= maxMonth; mIdx++) {
+    row.push({
+      text: MONTH_NAMES_SHORT[mIdx],
+      callback_data: "sync_mo:" + year + ":" + mIdx
+    });
+    if (row.length === 3) {
+      rows.push(row);
+      row = [];
+    }
+  }
+  if (row.length > 0) rows.push(row);
+
+  rows.push([{ text: "⬅️ Change Year", callback_data: "sync_home" }]);
+  return { inline_keyboard: rows };
+}
+
+function buildSyncDateKeyboard(year, month) {
+  const nowParts = getIstNowParts();
+  const currYear = nowParts.year;
+  const currMonth = nowParts.month - 1;
+  const currDay = nowParts.day;
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const maxDay = (year === currYear && month === currMonth) ? currDay : daysInMonth;
+  const pad = function(n) { return n < 10 ? "0" + n : "" + n; };
+
+  const rows = [];
+  let row = [];
+  for (let d = 1; d <= maxDay; d++) {
+    const dateStr = pad(d) + "-" + pad(month + 1) + "-" + year;
+    row.push({
+      text: pad(d),
+      callback_data: "sync_dt:" + dateStr
+    });
+    if (row.length === 7) {
+      rows.push(row);
+      row = [];
+    }
+  }
+  if (row.length > 0) rows.push(row);
+
+  rows.push([
+    { text: "⬅️ Months (" + year + ")", callback_data: "sync_yr:" + year },
+    { text: "📅 Change Year", callback_data: "sync_home" }
+  ]);
+  return { inline_keyboard: rows };
+}
+
+function buildSyncDiagnosisView(dateStr) {
+  const parts = dateStr.split("-");
+  const yr = parseInt(parts[2], 10);
+  const mo = parseInt(parts[1], 10) - 1;
+
+  const sheetRows = getSheetRowsForDate(dateStr);
+  const hasSheet = sheetRows.length > 0;
+  const photoRec = getPhotoRecordForDate(dateStr);
+  const hasPhoto = !!(photoRec && photoRec.file_id);
+
+  let msg = "🔄 <b>SYNC DIAGNOSIS — " + dateStr + "</b>\n\n";
+  msg += "• <b>Google Sheet:</b> " + (hasSheet ? ("✅ Updated (" + sheetRows.length + " location" + (sheetRows.length > 1 ? "s" : "") + ")") : "❌ Missing") + "\n";
+  msg += "• <b>Telegram Screenshot:</b> " + (hasPhoto ? "✅ Available" : "❌ Missing") + "\n\n";
+
+  const kbRows = [];
+
+  if (hasPhoto && !hasSheet) {
+    msg += "🔎 <b>Issue Found:</b> Screenshot is in Telegram, but Google Sheet is missing.\n";
+    msg += "👉 Tap <b>Sync Now</b> below to auto-OCR the screenshot into Google Sheet!";
+    kbRows.push([
+      { text: "🔄 Sync Now (OCR → Google Sheet)", callback_data: "sync_exec:ocr:" + dateStr }
+    ]);
+  } else if (hasSheet && !hasPhoto) {
+    msg += "🔎 <b>Issue Found:</b> Google Sheet is updated, but Telegram screenshot is missing.\n";
+    msg += "👉 Choose where to generate and send the stock table image from Google Sheet:";
+    kbRows.push([
+      { text: "👥 Sync to Group", callback_data: "sync_exec:img:group:" + dateStr },
+      { text: "👤 Sync to Personal", callback_data: "sync_exec:img:personal:" + dateStr }
+    ]);
+    kbRows.push([
+      { text: "📢 Sync to All (Group + Personal)", callback_data: "sync_exec:img:all:" + dateStr }
+    ]);
+  } else if (hasSheet && hasPhoto) {
+    msg += "✅ <b>Already Synced!</b> Both Google Sheet and Telegram Screenshot exist for <code>" + dateStr + "</code>. No action needed.";
+  } else {
+    msg += "❌ <b>Both Missing!</b> Neither Google Sheet data nor a tracked Telegram screenshot exists for <code>" + dateStr + "</code>.\n\n";
+    msg += "<i>Sync Now only works when one side exists. For today use /run_now, or forward an existing screenshot to this bot with caption <code>" + dateStr + "</code>.</i>";
+  }
+
+  kbRows.push([
+    { text: "⬅️ Pick Date", callback_data: "sync_mo:" + yr + ":" + mo },
+    { text: "📅 Change Year", callback_data: "sync_home" }
+  ]);
+  kbRows.push([
+    { text: "✖️ Close", callback_data: "cfg_close:sync" }
+  ]);
+
+  return { text: msg, keyboard: { inline_keyboard: kbRows } };
+}
+
+// ---------------- SMART HUMAN-FRIENDLY ALERTS & HIDDEN ADMIN LOGS ----------------
+
+function saveSmartAlertLog(alertData) {
+  const props = PropertiesService.getScriptProperties();
+  const alertId = String(Date.now()).slice(-7) + Math.floor(10 + Math.random() * 89);
+
+  const record = {
+    id: alertId,
+    date: alertData.date || getCurrentBusinessDateStr(),
+    code: alertData.code || "unknown",
+    title: alertData.title || "Stock Report Alert",
+    admin_summary: alertData.admin_summary || "An issue occurred during today's stock report.",
+    tech_log: String(alertData.tech_log || "No technical details captured.").substring(0, 2400),
+    time_ist: Utilities.formatDate(new Date(), "Asia/Kolkata", "dd-MM-yyyy hh:mm a")
+  };
+
+  props.setProperty("ALERT_LOG_" + alertId, JSON.stringify(record));
+  props.setProperty("LAST_ALERT_DATE", record.date);
+  props.setProperty("LAST_ALERT_TS", String(Date.now()));
+
+  let ids = [];
+  try {
+    ids = JSON.parse(props.getProperty("ALERT_LOG_IDS") || "[]");
+  } catch (e) {
+    ids = [];
+  }
+  ids.push(alertId);
+  while (ids.length > 8) {
+    const oldId = ids.shift();
+    props.deleteProperty("ALERT_LOG_" + oldId);
+  }
+  props.setProperty("ALERT_LOG_IDS", JSON.stringify(ids));
+
+  return record;
+}
+
+function getSmartAlertLog(alertId) {
+  const raw = PropertiesService.getScriptProperties().getProperty("ALERT_LOG_" + alertId);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    return null;
+  }
+}
+
+function buildAdminAlertHtml(record, showLog) {
+  let msg = "⚠️ <b>" + escapeHtml(record.title) + "</b>\n";
+  msg += "📅 <b>Date:</b> <code>" + escapeHtml(record.date) + "</code>  |  🕒 <i>" + escapeHtml(record.time_ist) + "</i>\n\n";
+  msg += escapeHtml(record.admin_summary);
+
+  if (showLog) {
+    msg += "\n\n🛠️ <b>TECHNICAL LOG (Copy for AI Debug):</b>\n";
+    msg += "<pre>" + escapeHtml(record.tech_log) + "</pre>";
+  }
+  return msg;
+}
+
+function buildAdminAlertKeyboard(record, isExpanded) {
+  const kbRows = [
+    [{
+      text: isExpanded ? "🙈 Hide Technical Log" : "🔍 View Technical Log",
+      callback_data: "alert_log:" + record.id + ":" + (isExpanded ? "hide" : "show")
+    }]
+  ];
+  if (record.code === "photo_ok_sheet_failed" || record.code === "sheet_ok_photo_failed") {
+    kbRows.push([
+      { text: "🔄 Sync Now (" + record.date + ")", callback_data: "sync_dt:" + record.date }
+    ]);
+  }
+  return { inline_keyboard: kbRows };
+}
+
+function dispatchSmartAlert(alertPayload) {
+  const cfg = getConfig();
+  const record = saveSmartAlertLog(alertPayload);
+  const sendTarget = String(alertPayload.target || "group").toLowerCase();
+
+  const adminHtml = buildAdminAlertHtml(record, false);
+  sendTelegramMessage(MY_ADMIN_USER_ID, adminHtml, "HTML", buildAdminAlertKeyboard(record, false));
+
+  const groupAlertsOn = (String(cfg.GROUP_ALERTS_ENABLED).toLowerCase() === "true");
+  if (groupAlertsOn && sendTarget !== "personal") {
+    let grpMsg = "ℹ️ <b>" + escapeHtml(record.title) + "</b>\n";
+    grpMsg += "📅 <b>Date:</b> <code>" + escapeHtml(record.date) + "</code>\n\n";
+    grpMsg += escapeHtml(alertPayload.group_summary || "Today's closing stock report had an issue. Admin has been notified.");
+
+    const grpKb = {
+      inline_keyboard: [[
+        { text: "🔍 View Technical Log (Admin)", callback_data: "alert_log:" + record.id + ":dm" }
+      ]]
+    };
+    sendTelegramMessage(getPrivateGroupId(), grpMsg, "HTML", grpKb);
+  }
+}
+
+function buildGroupAlertsView(showBackToTimings) {
+  const cfg = getConfig();
+  const isOn = (String(cfg.GROUP_ALERTS_ENABLED).toLowerCase() === "true");
+  const backFlag = showBackToTimings ? "1" : "0";
+
+  let msg = "🔔 <b>GROUP ERROR / INTIMATION ALERTS</b>\n\n";
+  msg += "• <b>Current Status:</b> " + (isOn ? "🔔 <b>ON</b> (Group + Admin DM)" : "🔕 <b>OFF</b> (Admin DM Only)") + "\n\n";
+  msg += "<i>Note: Even when ON, usernames, passwords, and technical logs are NEVER shown in the Group — only a clean status summary is posted. Private /run_now Personal tests also stay in Admin DM only.</i>";
+
+  const kbRows = [
+    [{
+      text: isOn ? "🔕 Turn OFF (Admin Only)" : "🔔 Turn ON (Include Group)",
+      callback_data: "grp_alerts:" + (isOn ? "false" : "true") + ":" + backFlag
+    }]
+  ];
+  if (showBackToTimings) {
+    kbRows.push([{ text: "⬅️ Back to Timings", callback_data: "cfg_open:timings" }]);
+  }
+  return { text: msg, keyboard: { inline_keyboard: kbRows } };
+}
+
+// ---------------- SILENT FAILURE WATCHDOG (15-MIN POST-SCHEDULE CHECK) ----------------
+
+function clearWatchdogTriggers() {
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === "verifyScheduledRunCompleted") {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+}
+
+function scheduleRunWatchdog(targetDateStr) {
+  clearWatchdogTriggers();
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty("WATCHDOG_TARGET_DATE", targetDateStr);
+  props.setProperty("WATCHDOG_STARTED_TS", String(Date.now()));
+
+  ScriptApp.newTrigger("verifyScheduledRunCompleted")
+    .timeBased()
+    .after(15 * 60 * 1000)
+    .create();
+}
+
+function verifyScheduledRunCompleted() {
+  clearWatchdogTriggers();
+  const props = PropertiesService.getScriptProperties();
+  const targetDate = props.getProperty("WATCHDOG_TARGET_DATE");
+  const startedTs = Number(props.getProperty("WATCHDOG_STARTED_TS") || "0");
+  props.deleteProperty("WATCHDOG_TARGET_DATE");
+  props.deleteProperty("WATCHDOG_STARTED_TS");
+
+  if (!targetDate) return;
+
+  const lastAlertDate = props.getProperty("LAST_ALERT_DATE");
+  const lastAlertTs = Number(props.getProperty("LAST_ALERT_TS") || "0");
+  if (lastAlertDate === targetDate && lastAlertTs >= startedTs) {
+    return;
+  }
+
+  const filledMap = getFilledDatesMap().filledMap;
+  if (filledMap[targetDate]) {
+    return;
+  }
+
+  dispatchSmartAlert({
+    date: targetDate,
+    target: "group",
+    code: "missed_run",
+    title: "Scheduled Stock Report Did Not Complete",
+    admin_summary: "Tonight's scheduled run was triggered 15 minutes ago, but Google Sheet is still not updated and no error was received.\n👉 Please check GitHub Actions logs or trigger manually with /run_now.",
+    group_summary: "Today's scheduled closing stock report has not updated yet.\nAdmin has been notified to check and re-run.",
+    tech_log: "Watchdog Alert: executeScheduledGitHubDispatch fired at " + new Date(startedTs).toISOString() + ", but Daily Data Entry still has no numeric data for " + targetDate + " after 15 minutes."
+  });
+}
+
+// ---------------- SENT MESSAGE TRACKER & /revert_today ENGINE ----------------
+
+function getCurrentBusinessDateStr() {
+  const p = getIstNowParts();
+  const pad = function(n) { return n < 10 ? "0" + n : "" + n; };
+  let targetYmd = { year: p.year, month: p.month, day: p.day };
+  if (p.hour < 8) {
+    targetYmd = addDaysToIstYmd(p.year, p.month, p.day, -1);
+  }
+  return pad(targetYmd.day) + "-" + pad(targetYmd.month) + "-" + targetYmd.year;
+}
+
+function logSentRunMessages(dateStr, msgList) {
+  if (!dateStr || !msgList || msgList.length === 0) return;
+  const props = PropertiesService.getScriptProperties();
+  let stored = { date: dateStr, messages: [] };
+  try {
+    const raw = props.getProperty("LAST_RUN_MESSAGES");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.date === dateStr && Array.isArray(parsed.messages)) {
+        stored = parsed;
+      }
+    }
+  } catch (e) {}
+
+  for (let i = 0; i < msgList.length; i++) {
+    const m = msgList[i];
+    if (!m || !m.chat_id || !m.message_id) continue;
+    const cStr = String(m.chat_id);
+    const mId = Number(m.message_id);
+    let exists = false;
+    for (let j = 0; j < stored.messages.length; j++) {
+      if (String(stored.messages[j].chat_id) === cStr && Number(stored.messages[j].message_id) === mId) {
+        exists = true;
+        break;
+      }
+    }
+    if (!exists) {
+      stored.messages.push({ chat_id: cStr, message_id: mId });
+    }
+  }
+  props.setProperty("LAST_RUN_MESSAGES", JSON.stringify(stored));
+}
+
+function getLoggedMessagesForDate(dateStr) {
+  const props = PropertiesService.getScriptProperties();
+  try {
+    const raw = props.getProperty("LAST_RUN_MESSAGES");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.date === dateStr && Array.isArray(parsed.messages)) {
+        return parsed.messages;
+      }
+    }
+  } catch (e) {}
+  return [];
+}
+
+function revertTodayRunData(targetDateStr) {
+  if (!targetDateStr || !/^\d{2}-\d{2}-\d{4}$/.test(targetDateStr)) {
+    return { ok: false, error: "Invalid target date format." };
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_NAME);
+  if (!sheet) return { ok: false, error: "Sheet 'Daily Data Entry' not found." };
+
+  const targetDateObj = parseDateStrToObj(targetDateStr);
+  let clearedRowsCount = 0;
+
+  const lastRow = sheet.getLastRow();
+  const matchingRows = [];
+  if (lastRow >= 2) {
+    const colA = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < colA.length; i++) {
+      if (normalizeSheetDate(colA[i][0]) === targetDateStr) {
+        matchingRows.push(i + 2);
+      }
+    }
+  }
+
+  if (matchingRows.length > 0) {
+    const firstRow = matchingRows[0];
+    for (let d = matchingRows.length - 1; d >= 1; d--) {
+      sheet.deleteRow(matchingRows[d]);
+    }
+    sheet.getRange(firstRow, 2, 1, 9).clearContent();
+    sheet.getRange(firstRow, 1, 1, 10).setBorder(
+      null, null, true, null, null, null, "#000000", SpreadsheetApp.BorderStyle.SOLID_MEDIUM
+    );
+    sheet.showRows(firstRow, 1);
+    clearedRowsCount = matchingRows.length;
+    SpreadsheetApp.flush();
+  }
+
+  try {
+    const reportSheet = ss.getSheetByName(REPORT_SHEET_NAME);
+    if (reportSheet && targetDateObj) {
+      const a2Val = reportSheet.getRange("A2").getValue();
+      const selDate = (a2Val instanceof Date) ? a2Val : new Date("1 " + a2Val);
+      if (!isNaN(selDate.getTime()) &&
+          selDate.getFullYear() === targetDateObj.getFullYear() &&
+          selDate.getMonth() === targetDateObj.getMonth()) {
+        rebuildMonthlyReport(selDate);
+      }
+    }
+  } catch (repErr) {}
+
+  const loggedMsgs = getLoggedMessagesForDate(targetDateStr);
+  let deletedMsgCount = 0;
+  for (let i = 0; i < loggedMsgs.length; i++) {
+    if (deleteTelegramMessage(loggedMsgs[i].chat_id, loggedMsgs[i].message_id)) {
+      deletedMsgCount++;
+    }
+  }
+  PropertiesService.getScriptProperties().deleteProperty("LAST_RUN_MESSAGES");
+  deletePhotoRecordForDate(targetDateStr);
+
+  return {
+    ok: true,
+    date: targetDateStr,
+    clearedRows: clearedRowsCount,
+    deletedMessages: deletedMsgCount
+  };
+}
+
+/**
+ * Registers clean scoped Telegram menus:
+ * - Group & Default Scope: ONLY /missing
+ * - Admin Private DM Scope: 7 Regular commands + /timings + /secrets folders
+ */
 function registerTelegramCommands() {
   const url = "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/setMyCommands";
 
@@ -146,22 +792,19 @@ function registerTelegramCommands() {
   const adminCommands = [
     { command: "status", description: "View Timings, Next Run & Settings" },
     { command: "run_now", description: "Run Stock Report now (Personal / Group / All)" },
+    { command: "revert_today", description: "Undo today's run (Clear Sheet & Delete Telegram posts)" },
+    { command: "sync_now", description: "Sync missing Sheet or Screenshot by date" },
     { command: "missing", description: "Check missing stock report dates by month & year" },
     { command: "run_at", description: "One-time custom time for today only (e.g. 12:15 AM)" },
     { command: "cancel_override", description: "Cancel today's one-time /run_at override" },
-    { command: "set_time", description: "Change permanent daily time (e.g. 11:45 PM)" },
-    { command: "festival_time", description: "Change festival eve late-night time (e.g. 12:05 AM)" },
-    { command: "username", description: "Update ERP Username" },
-    { command: "password", description: "Update ERP Password" },
-    { command: "github_token", description: "Set GitHub Personal Access Token" },
-    { command: "url", description: "Update ERP Website URL" },
-    { command: "reset_selectors", description: "Reset all selectors to default" }
+    { command: "timings", description: "⏰ Schedule & Alerts (Daily Time, Festival, Group Alerts)" },
+    { command: "secrets", description: "🔐 Private Config (Login, Keys, Group, GitHub, Sheet)" }
   ];
 
   const scopesToRegister = [
     { scope: { type: "default" }, commands: publicCommands },
     { scope: { type: "all_group_chats" }, commands: publicCommands },
-    { scope: { type: "chat", chat_id: MY_PRIVATE_GROUP_ID }, commands: publicCommands },
+    { scope: { type: "chat", chat_id: getPrivateGroupId() }, commands: publicCommands },
     { scope: { type: "chat", chat_id: MY_ADMIN_USER_ID }, commands: adminCommands }
   ];
 
@@ -179,13 +822,16 @@ function buildStatusView(showPassword, showSelectors) {
   const props = PropertiesService.getScriptProperties();
   const cfg = getConfig();
   const nextInfo = props.getProperty("NEXT_SCHEDULED_INFO") || "Not scheduled yet (Click Setup Triggers in Sheet)";
-  const tokenStatus = cfg.GITHUB_TOKEN ? "✅ Connected" : "❌ Not Set (Use /github_token)";
+  const tokenStatus = cfg.GITHUB_TOKEN ? "✅ Connected" : "❌ Not Set (Open /secrets)";
+  const grpAlertStatus = (String(cfg.GROUP_ALERTS_ENABLED).toLowerCase() === "true") ? "🔔 ON (Group + Admin)" : "🔕 OFF (Admin Only)";
 
   let msg = "⚙️ <b>CURRENT STOCK BOT CONFIGURATION</b>\n\n";
-  msg += "⏰ <b>TIMING & SCHEDULE:</b>\n";
+  msg += "⏰ <b>TIMING & ALERTS:</b>\n";
   msg += "• <b>Daily Time:</b> <code>" + formatTime12h(cfg.DAILY_TIME) + " (" + cfg.DAILY_TIME + ")</code>\n";
   msg += "• <b>Festival Eve Time:</b> <code>" + formatTime12h(cfg.FESTIVAL_TIME) + " (" + cfg.FESTIVAL_TIME + ")</code>\n";
   msg += "• <b>Next Run:</b> <code>" + escapeHtml(nextInfo) + "</code>\n";
+  msg += "• <b>Group Alerts:</b> " + grpAlertStatus + "\n";
+  msg += "• <b>GitHub Repo:</b> <code>" + escapeHtml(cfg.GITHUB_OWNER + "/" + cfg.GITHUB_REPO) + "</code> (<code>" + escapeHtml(cfg.GITHUB_BRANCH) + "</code>)\n";
   msg += "• <b>GitHub API:</b> " + tokenStatus + "\n\n";
 
   msg += "🔐 <b>ERP CREDENTIALS:</b>\n";
@@ -652,16 +1298,27 @@ function executeScheduledGitHubDispatch() {
   props.setProperty("NEXT_SCHEDULED_INFO", "Completed! Waiting for next 10 AM IST daily plan.");
   clearScheduledDispatchTriggers();
 
+  const targetDateStr = getCurrentBusinessDateStr();
   const result = triggerGitHubWorkflow("scheduled", "group");
   if (!result.ok) {
-    sendTelegramMessage(MY_ADMIN_USER_ID, "⚠️ <b>Scheduled GitHub Trigger Failed:</b>\n<code>" + escapeHtml(result.error) + "</code>", "HTML");
+    dispatchSmartAlert({
+      date: targetDateStr,
+      target: "group",
+      code: "github_dispatch_failed",
+      title: "Scheduled GitHub Trigger Failed",
+      admin_summary: "Could not start tonight's GitHub Actions stock run (GitHub Token or API issue).\n👉 Open /secrets to update GitHub Token/Repo or run manually via /run_now.",
+      group_summary: "Tonight's scheduled stock report could not start automatically.\nAdmin has been notified.",
+      tech_log: result.error
+    });
+  } else {
+    scheduleRunWatchdog(targetDateStr);
   }
 }
 
 function triggerGitHubWorkflow(reason, sendTarget) {
   const cfg = getConfig();
   if (!cfg.GITHUB_TOKEN) {
-    return { ok: false, error: "GITHUB_TOKEN is not set! Send /github_token YOUR_TOKEN to this bot first." };
+    return { ok: false, error: "GITHUB_TOKEN is not set! Open /secrets and tap Set GitHub Token first." };
   }
 
   const targetMode = sendTarget || "group";
@@ -702,9 +1359,25 @@ function doGet(e) {
   if (e && e.parameter && e.parameter.secret === SECRET_KEY) {
     const cfg = getConfig();
     delete cfg.GITHUB_TOKEN;
+    delete cfg.GEMINI_API_KEY;
+
+    let syncJob = null;
+    const props = PropertiesService.getScriptProperties();
+    const rawSync = props.getProperty("PENDING_SYNC_IMAGE_JOB");
+    if (rawSync) {
+      props.deleteProperty("PENDING_SYNC_IMAGE_JOB");
+      try {
+        const parsed = JSON.parse(rawSync);
+        if (parsed && parsed.created_ts && (Date.now() - parsed.created_ts) < 15 * 60 * 1000) {
+          syncJob = parsed;
+        }
+      } catch (err) {}
+    }
+
     return ContentService.createTextOutput(JSON.stringify({
       status: "OK",
-      config: cfg
+      config: cfg,
+      sync_job: syncJob
     })).setMimeType(ContentService.MimeType.JSON);
   }
   return ContentService.createTextOutput("Unauthorized").setMimeType(ContentService.MimeType.TEXT);
@@ -764,8 +1437,43 @@ function handleAdminConfigCommands(chatId, text) {
       return true;
     }
 
+    if (waitingFor === "PRIVATE_GROUP_ID") {
+      const cleanedId = val.replace(/\s+/g, "");
+      if (!/^-\d{6,}$/.test(cleanedId)) {
+        sendTelegramMessage(chatId, "❌ Invalid Group ID! Telegram group IDs must be a negative number (e.g. <code>-1001234567890</code>). Nothing was changed.", "HTML");
+        return true;
+      }
+      updateConfig("PRIVATE_GROUP_ID", cleanedId);
+      try {
+        registerTelegramCommands();
+      } catch (e) {}
+      sendTelegramMessage(chatId, "✅ <b>PRIVATE_GROUP_ID</b> updated to:\n<code>" + escapeHtml(cleanedId) + "</code>\n\n<i>Both Google Apps Script & Python script will now use this group automatically, and /missing menu has been synced!</i>", "HTML");
+      return true;
+    }
+
+    if (waitingFor === "GITHUB_OWNER" || waitingFor === "GITHUB_REPO" || waitingFor === "GITHUB_BRANCH") {
+      const cleanVal = val.replace(/\s+/g, "");
+      if (!cleanVal) {
+        sendTelegramMessage(chatId, "❌ Value cannot be empty. Nothing was changed.", "HTML");
+        return true;
+      }
+      updateConfig(waitingFor, cleanVal);
+      sendTelegramMessage(chatId, "✅ <b>" + waitingFor + "</b> updated to:\n<code>" + escapeHtml(cleanVal) + "</code>", "HTML");
+      return true;
+    }
+
+    if (waitingFor === "SHEET_TITLE") {
+      if (!val) {
+        sendTelegramMessage(chatId, "❌ Sheet title cannot be empty. Nothing was changed.", "HTML");
+        return true;
+      }
+      SpreadsheetApp.getActiveSpreadsheet().rename(val);
+      sendTelegramMessage(chatId, "✅ <b>Google Sheet Title</b> renamed to:\n<code>" + escapeHtml(val) + "</code>\n<i>(Sheet URL, tabs & automation remain untouched.)</i>", "HTML");
+      return true;
+    }
+
     updateConfig(waitingFor, val);
-    const displayVal = (waitingFor === "GITHUB_TOKEN" || waitingFor === "PASSWORD") ? "Saved securely (hidden)" : escapeHtml(val);
+    const displayVal = (waitingFor === "GITHUB_TOKEN" || waitingFor === "PASSWORD" || waitingFor === "GEMINI_API_KEY") ? "Saved securely (hidden)" : escapeHtml(val);
     sendTelegramMessage(chatId, "✅ <b>" + waitingFor + "</b> updated successfully:\n<code>" + displayVal + "</code>", "HTML");
     return true;
   }
@@ -777,13 +1485,85 @@ function handleAdminConfigCommands(chatId, text) {
     const arg = parts.slice(1).join(" ").trim();
 
     if (cmd === "/start") {
-      sendTelegramMessage(chatId, "👋 Welcome Admin! Your Stock Tracking Bot is online.\n\n• /status — Check timings & settings\n• /run_now — Run immediately (Personal / Group / All)\n• /missing — Check missing dates by month & year\n• /run_at — Set one-time time for today\n• /cancel_override — Cancel today's one-time run", "HTML");
+      sendTelegramMessage(
+        chatId,
+        "👋 Welcome Admin! Your Stock Tracking Bot is online.\n\n" +
+        "• /status — Check timings & settings\n" +
+        "• /run_now — Run immediately (Personal / Group / All)\n" +
+        "• /revert_today — Undo today's test run\n" +
+        "• /sync_now — Sync missing Sheet or Screenshot\n" +
+        "• /missing — Check missing dates\n" +
+        "• /run_at & /cancel_override — Today's schedule override\n" +
+        "• /timings — Schedule & Group Alerts folder\n" +
+        "• /secrets — Private Login, Keys, Group, GitHub & Sheet folder",
+        "HTML"
+      );
       return true;
     }
 
     if (cmd === "/status") {
       const view = buildStatusView(false, false);
       sendTelegramMessage(chatId, view.text, "HTML", view.keyboard);
+      return true;
+    }
+
+    if (cmd === "/timings") {
+      const view = buildTimingsFolderView();
+      sendTelegramMessage(chatId, view.text, "HTML", view.keyboard);
+      return true;
+    }
+
+    if (cmd === "/secrets") {
+      const view = buildSecretsFolderView();
+      sendTelegramMessage(chatId, view.text, "HTML", view.keyboard);
+      return true;
+    }
+
+    if (cmd === "/sync_now") {
+      if (arg && /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$/.test(arg)) {
+        const dStr = parseUserDate(arg);
+        const view = buildSyncDiagnosisView(dStr);
+        sendTelegramMessage(chatId, view.text, "HTML", view.keyboard);
+      } else {
+        sendTelegramMessage(
+          chatId,
+          "🔄 <b>Sync Now — Select Year</b>\nChoose a <b>Year</b> (or check today) to inspect and sync missing Sheet data or Telegram screenshot:",
+          "HTML",
+          buildSyncYearKeyboard()
+        );
+      }
+      return true;
+    }
+
+    if (cmd === "/group_alerts") {
+      const a = arg.toLowerCase();
+      if (a === "on" || a === "true") {
+        updateConfig("GROUP_ALERTS_ENABLED", "true");
+      } else if (a === "off" || a === "false") {
+        updateConfig("GROUP_ALERTS_ENABLED", "false");
+      }
+      const view = buildGroupAlertsView(false);
+      sendTelegramMessage(chatId, view.text, "HTML", view.keyboard);
+      return true;
+    }
+
+    if (cmd === "/revert_today") {
+      const targetDate = getCurrentBusinessDateStr();
+      const loggedMsgs = getLoggedMessagesForDate(targetDate);
+      const keyboard = {
+        inline_keyboard: [
+          [
+            { text: "🗑️ Yes, Revert " + targetDate, callback_data: "revert_confirm:" + targetDate },
+            { text: "❌ Cancel", callback_data: "revert_cancel" }
+          ]
+        ]
+      };
+      let promptText = "⚠️ <b>Revert Today's Stock Report (" + targetDate + ")?</b>\n\n";
+      promptText += "• Clears <b>ONLY</b> <code>" + targetDate + "</code> in Daily Data Entry\n";
+      promptText += "• Auto-hides <code>" + targetDate + "</code> row in Monthly Report\n";
+      promptText += "• Deletes <b>" + loggedMsgs.length + "</b> Telegram message(s) / screenshot(s) sent today\n\n";
+      promptText += "<i>Past historical dates will NOT be touched.</i>";
+      sendTelegramMessage(chatId, promptText, "HTML", keyboard);
       return true;
     }
 
@@ -913,7 +1693,79 @@ function handleAdminConfigCommands(chatId, text) {
         sendTelegramMessage(chatId, "✅ <b>ERP_REPORT_URL</b> updated to: <code>" + escapeHtml(arg) + "</code>", "HTML");
       } else {
         props.setProperty("WAITING_FOR", "ERP_REPORT_URL");
-        sendTelegramMessage(chatId, "🌐 Send the new <b>ERP URL</b>:", "HTML");
+        sendTelegramMessage(chatId, "🌐 Send the new <b>ERP Report URL</b>:", "HTML");
+      }
+      return true;
+    }
+
+    if (cmd === "/gemini_key") {
+      if (arg) {
+        updateConfig("GEMINI_API_KEY", arg);
+        sendTelegramMessage(chatId, "✅ <b>GEMINI_API_KEY</b> saved securely (hidden)!", "HTML");
+      } else {
+        props.setProperty("WAITING_FOR", "GEMINI_API_KEY");
+        sendTelegramMessage(chatId, "✨ Paste your new <b>Gemini API Key</b>:", "HTML");
+      }
+      return true;
+    }
+
+    if (cmd === "/group_id") {
+      if (arg) {
+        const cleanedId = arg.replace(/\s+/g, "");
+        if (!/^-\d{6,}$/.test(cleanedId)) {
+          sendTelegramMessage(chatId, "❌ Invalid Group ID! Must be a negative number (e.g. <code>-1001234567890</code>).", "HTML");
+        } else {
+          updateConfig("PRIVATE_GROUP_ID", cleanedId);
+          try { registerTelegramCommands(); } catch (e) {}
+          sendTelegramMessage(chatId, "✅ <b>PRIVATE_GROUP_ID</b> updated to: <code>" + escapeHtml(cleanedId) + "</code>", "HTML");
+        }
+      } else {
+        props.setProperty("WAITING_FOR", "PRIVATE_GROUP_ID");
+        sendTelegramMessage(chatId, "👥 Send the new <b>Private Telegram Group ID</b> (must start with <code>-</code>, e.g. <code>-1001234567890</code>):", "HTML");
+      }
+      return true;
+    }
+
+    if (cmd === "/github_owner") {
+      if (arg) {
+        updateConfig("GITHUB_OWNER", arg.replace(/\s+/g, ""));
+        sendTelegramMessage(chatId, "✅ <b>GITHUB_OWNER</b> updated to: <code>" + escapeHtml(arg.replace(/\s+/g, "")) + "</code>", "HTML");
+      } else {
+        props.setProperty("WAITING_FOR", "GITHUB_OWNER");
+        sendTelegramMessage(chatId, "🐙 Send the new <b>GitHub Owner / Username</b>:", "HTML");
+      }
+      return true;
+    }
+
+    if (cmd === "/github_repo") {
+      if (arg) {
+        updateConfig("GITHUB_REPO", arg.replace(/\s+/g, ""));
+        sendTelegramMessage(chatId, "✅ <b>GITHUB_REPO</b> updated to: <code>" + escapeHtml(arg.replace(/\s+/g, "")) + "</code>", "HTML");
+      } else {
+        props.setProperty("WAITING_FOR", "GITHUB_REPO");
+        sendTelegramMessage(chatId, "📦 Send the new <b>GitHub Repository Name</b>:", "HTML");
+      }
+      return true;
+    }
+
+    if (cmd === "/github_branch") {
+      if (arg) {
+        updateConfig("GITHUB_BRANCH", arg.replace(/\s+/g, ""));
+        sendTelegramMessage(chatId, "✅ <b>GITHUB_BRANCH</b> updated to: <code>" + escapeHtml(arg.replace(/\s+/g, "")) + "</code>", "HTML");
+      } else {
+        props.setProperty("WAITING_FOR", "GITHUB_BRANCH");
+        sendTelegramMessage(chatId, "🌿 Send the new <b>GitHub Branch Name</b> (e.g. <code>main</code>):", "HTML");
+      }
+      return true;
+    }
+
+    if (cmd === "/sheet_title") {
+      if (arg) {
+        SpreadsheetApp.getActiveSpreadsheet().rename(arg);
+        sendTelegramMessage(chatId, "✅ <b>Google Sheet Title</b> renamed to: <code>" + escapeHtml(arg) + "</code>", "HTML");
+      } else {
+        props.setProperty("WAITING_FOR", "SHEET_TITLE");
+        sendTelegramMessage(chatId, "📄 Send the new <b>Google Sheet Title</b>:", "HTML");
       }
       return true;
     }
@@ -1084,12 +1936,11 @@ function dailyMidnightStockSetup() {
       }
     }
 
-    for (let r = 2; r <= updatedLastRow; r++) {
-      if (r <= lastFilledRow) {
-        sheet.hideRows(r);
-      } else {
-        sheet.showRows(r);
-      }
+    if (lastFilledRow >= 2) {
+      sheet.hideRows(2, lastFilledRow - 1);
+    }
+    if (updatedLastRow > lastFilledRow) {
+      sheet.showRows(lastFilledRow + 1, updatedLastRow - lastFilledRow);
     }
   }
 }
@@ -1105,14 +1956,20 @@ function applyDateBlockBorders(sheetTarget) {
   const colA = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
   sheet.getRange(2, 1, lastRow - 1, 10).setBorder(null, null, false, null, null, null);
 
+  const borderA1List = [];
   for (let i = 0; i < colA.length; i++) {
     const currDate = normalizeSheetDate(colA[i][0]);
     const nextDate = (i + 1 < colA.length) ? normalizeSheetDate(colA[i + 1][0]) : "";
     if (currDate !== "" && currDate !== nextDate) {
-      sheet.getRange(i + 2, 1, 1, 10).setBorder(
-        null, null, true, null, null, null, "#000000", SpreadsheetApp.BorderStyle.SOLID_MEDIUM
-      );
+      const rowNum = i + 2;
+      borderA1List.push("A" + rowNum + ":J" + rowNum);
     }
+  }
+
+  if (borderA1List.length > 0) {
+    sheet.getRangeList(borderA1List).setBorder(
+      null, null, true, null, null, null, "#000000", SpreadsheetApp.BorderStyle.SOLID_MEDIUM
+    );
   }
 }
 
@@ -1163,7 +2020,7 @@ function setupDailyMidnightTrigger() {
   const ui = SpreadsheetApp.getUi();
   ui.alert(
     "✅ Triggers & Telegram Commands Ready!",
-    "Old triggers cleared: " + deletedCount + "\n\nNext Stock Run Scheduled:\n" + nextInfo + "\n\nTelegram Menus Updated:\n• Group: /missing only\n• Admin DM: Reordered menu ready",
+    "Old triggers cleared: " + deletedCount + "\n\nNext Stock Run Scheduled:\n" + nextInfo + "\n\nTelegram Menus Updated:\n• Group: /missing only\n• Admin DM: 7 Regular + /timings + /secrets",
     ui.ButtonSet.OK
   );
 }
@@ -1197,35 +2054,90 @@ function unhideAllRows() {
 }
 
 function doPost(e) {
+  let isAutomationPost = false;
+  let autoTargetDate = getCurrentBusinessDateStr();
+  let autoSendTarget = "group";
+
   try {
     if (!e || !e.postData || !e.postData.contents) {
       return HtmlService.createHtmlOutput("OK");
     }
 
     const payload = JSON.parse(e.postData.contents);
+    const activeGroupId = getPrivateGroupId();
 
+    // =================================================================
+    // ROUTE 1A: LOG SENT SCREENSHOT MESSAGE IDs + PHOTO FILE_ID
+    // =================================================================
+    if (payload.secret === SECRET_KEY && payload.action === "log_sent_messages") {
+      logSentRunMessages(payload.date, payload.messages);
+      if (payload.photo_file_id) {
+        savePhotoRecordForDate(payload.date, payload.photo_file_id, payload.target || "group");
+      }
+      return HtmlService.createHtmlOutput("Logged");
+    }
+
+    // =================================================================
+    // ROUTE 1B: SMART INTIMATION & HIDDEN TECHNICAL LOG DISPATCH
+    // =================================================================
+    if (payload.secret === SECRET_KEY && payload.action === "send_alert") {
+      dispatchSmartAlert(payload);
+      return HtmlService.createHtmlOutput("OK");
+    }
+
+    // =================================================================
+    // ROUTE 1C: PYTHON AUTOMATION SCRIPT (Direct Data Entry + Read-Back Verification)
+    // =================================================================
     if (payload.secret === SECRET_KEY) {
+      isAutomationPost = true;
       const targetDateStr = payload.date;
       const extractedData = payload.stock_data;
       const sendTarget = (payload.target || "group").toLowerCase();
+      autoTargetDate = targetDateStr || autoTargetDate;
+      autoSendTarget = sendTarget;
 
-      const resultMsg = updateSheetWithStockData(extractedData, targetDateStr);
-      const isErrorMsg = resultMsg.indexOf("⚠️") === 0 || resultMsg.indexOf("❌") === 0;
+      const resObj = updateSheetWithStockData(extractedData, targetDateStr);
+      const resultMsg = resObj.message;
+      const loggedNow = [];
 
-      if (isErrorMsg) {
-        sendTelegramMessage(MY_ADMIN_USER_ID, resultMsg);
+      if (!resObj.ok) {
+        dispatchSmartAlert({
+          date: targetDateStr,
+          target: sendTarget,
+          code: "sheet_write_error",
+          title: "Google Sheet Update Error",
+          admin_summary: "Could not save today's stock data into Google Sheets.\n👉 Tap 'View Technical Log' below for details.",
+          group_summary: "Today's closing stock data could not be saved to Google Sheets. Admin has been notified.",
+          tech_log: resultMsg
+        });
       } else if (sendTarget === "personal") {
-        sendTelegramMessage(MY_ADMIN_USER_ID, resultMsg);
+        const mid = sendTelegramMessage(MY_ADMIN_USER_ID, resultMsg);
+        if (mid) loggedNow.push({ chat_id: MY_ADMIN_USER_ID, message_id: mid });
       } else if (sendTarget === "all") {
-        sendTelegramMessage(MY_ADMIN_USER_ID, resultMsg);
-        sendTelegramMessage(MY_PRIVATE_GROUP_ID, resultMsg);
+        const mid1 = sendTelegramMessage(MY_ADMIN_USER_ID, resultMsg);
+        const mid2 = sendTelegramMessage(activeGroupId, resultMsg);
+        if (mid1) loggedNow.push({ chat_id: MY_ADMIN_USER_ID, message_id: mid1 });
+        if (mid2) loggedNow.push({ chat_id: activeGroupId, message_id: mid2 });
       } else {
-        sendTelegramMessage(MY_PRIVATE_GROUP_ID, resultMsg);
+        const mid = sendTelegramMessage(activeGroupId, resultMsg);
+        if (mid) loggedNow.push({ chat_id: activeGroupId, message_id: mid });
       }
 
-      return HtmlService.createHtmlOutput("Success");
+      if (loggedNow.length > 0) {
+        logSentRunMessages(targetDateStr, loggedNow);
+      }
+
+      return ContentService.createTextOutput(JSON.stringify({
+        ok: resObj.ok,
+        status: resObj.ok ? "Success" : "Error",
+        message: resultMsg,
+        verification: resObj.verification || null
+      })).setMimeType(ContentService.MimeType.JSON);
     }
 
+    // =================================================================
+    // ROUTE 2A: TELEGRAM INLINE BUTTON CLICKS
+    // =================================================================
     if (payload.callback_query) {
       const cb = payload.callback_query;
       const fromId = cb.from ? cb.from.id : null;
@@ -1233,8 +2145,9 @@ function doPost(e) {
       const cbMsgId = cb.message ? cb.message.message_id : null;
       const cbData = cb.data || "";
 
+      // Public + Admin: /missing picker
       if (cbData.indexOf("miss_") === 0) {
-        if (fromId !== MY_ADMIN_USER_ID && cbChatId !== MY_PRIVATE_GROUP_ID) {
+        if (fromId !== MY_ADMIN_USER_ID && cbChatId !== activeGroupId) {
           answerCallbackQuery(cb.id, "Unauthorized");
           return HtmlService.createHtmlOutput("OK");
         }
@@ -1295,8 +2208,345 @@ function doPost(e) {
         }
       }
 
+      // Admin-only technical log button (strictly blocks non-admins)
+      if (cbData.indexOf("alert_log:") === 0) {
+        if (fromId !== MY_ADMIN_USER_ID) {
+          answerCallbackQuery(cb.id, "🔒 Admin Only: Technical logs are restricted.", true);
+          return HtmlService.createHtmlOutput("OK");
+        }
+
+        const parts = cbData.split(":");
+        const alertId = parts[1];
+        const mode = parts[2];
+        const record = getSmartAlertLog(alertId);
+
+        if (!record) {
+          answerCallbackQuery(cb.id, "Log expired (only last 8 logs are kept).", true);
+          return HtmlService.createHtmlOutput("OK");
+        }
+
+        if (mode === "dm") {
+          answerCallbackQuery(cb.id, "📩 Technical log sent to your Bot DM!");
+          const dmHtml = buildAdminAlertHtml(record, true);
+          sendTelegramMessage(MY_ADMIN_USER_ID, dmHtml, "HTML", buildAdminAlertKeyboard(record, true));
+          return HtmlService.createHtmlOutput("OK");
+        }
+
+        const expand = (mode === "show");
+        answerCallbackQuery(cb.id);
+        const updatedHtml = buildAdminAlertHtml(record, expand);
+        editTelegramMessage(cbChatId, cbMsgId, updatedHtml, "HTML", buildAdminAlertKeyboard(record, expand));
+        return HtmlService.createHtmlOutput("OK");
+      }
+
+      // All remaining callbacks are strictly Admin ONLY
       if (fromId !== MY_ADMIN_USER_ID) {
         answerCallbackQuery(cb.id, "Admin Only");
+        return HtmlService.createHtmlOutput("OK");
+      }
+
+      // Admin-only: Safe Close button (removes inline buttons to prevent accidental clicks)
+      if (cbData.indexOf("cfg_close:") === 0) {
+        const area = cbData.split(":")[1];
+        PropertiesService.getScriptProperties().deleteProperty("WAITING_FOR");
+        answerCallbackQuery(cb.id, "Menu closed");
+        let closedText = "🔒 <b>Menu closed.</b>";
+        if (area === "secrets") {
+          closedText = "🔒 <b>Private Config &amp; Secrets menu closed.</b>";
+        } else if (area === "timings") {
+          closedText = "🔒 <b>Timings &amp; Alerts menu closed.</b>";
+        } else if (area === "sync") {
+          closedText = "🔒 <b>Sync Now menu closed.</b>";
+        }
+        editTelegramMessage(cbChatId, cbMsgId, closedText, "HTML", { inline_keyboard: [] });
+        return HtmlService.createHtmlOutput("OK");
+      }
+
+      // Admin-only: Cancel pending input prompt & return cleanly to parent folder
+      if (cbData.indexOf("cfg_cancel_input:") === 0) {
+        const parent = cbData.split(":")[1];
+        PropertiesService.getScriptProperties().deleteProperty("WAITING_FOR");
+        answerCallbackQuery(cb.id, "Cancelled");
+        const v = (parent === "timings") ? buildTimingsFolderView() : buildSecretsFolderView();
+        editTelegramMessage(cbChatId, cbMsgId, v.text, "HTML", v.keyboard);
+        return HtmlService.createHtmlOutput("OK");
+      }
+
+      // Admin-only: /timings & /secrets folder navigation
+      if (cbData.indexOf("cfg_open:") === 0) {
+        const sub = cbData.split(":")[1];
+        answerCallbackQuery(cb.id);
+        if (sub === "timings") {
+          const v = buildTimingsFolderView();
+          editTelegramMessage(cbChatId, cbMsgId, v.text, "HTML", v.keyboard);
+        } else if (sub === "secrets") {
+          const v = buildSecretsFolderView();
+          editTelegramMessage(cbChatId, cbMsgId, v.text, "HTML", v.keyboard);
+        } else if (sub === "group_alerts") {
+          const v = buildGroupAlertsView(true);
+          editTelegramMessage(cbChatId, cbMsgId, v.text, "HTML", v.keyboard);
+        }
+        return HtmlService.createHtmlOutput("OK");
+      }
+
+      // Admin-only: /timings & /secrets interactive prompts (with Back / Cancel button)
+      if (cbData.indexOf("cfg_prompt:") === 0) {
+        const key = cbData.split(":")[1];
+        const props = PropertiesService.getScriptProperties();
+
+        if (key === "RESET_SELECTORS") {
+          answerCallbackQuery(cb.id);
+          const confirmKb = {
+            inline_keyboard: [
+              [
+                { text: "✅ Yes, Reset Selectors", callback_data: "cfg_reset_sel:confirm" },
+                { text: "❌ Cancel", callback_data: "cfg_open:secrets" }
+              ]
+            ]
+          };
+          editTelegramMessage(
+            cbChatId,
+            cbMsgId,
+            "⚠️ <b>Reset All 7 Selectors to Default?</b>\n\n<i>Your GitHub Token, Login, URL, API Keys & Timings will remain untouched.</i>",
+            "HTML",
+            confirmKb
+          );
+          return HtmlService.createHtmlOutput("OK");
+        }
+
+        const promptMap = {
+          DAILY_TIME: "🕒 Send the new <b>Permanent Daily Time</b> for normal days (e.g. <code>11:45 PM</code> or <code>23:45</code>):",
+          FESTIVAL_TIME: "🎉 Send the new <b>Festival Eve Late-Night Time</b> (e.g. <code>12:05 AM</code> or <code>00:15</code>):",
+          USERNAME: "👤 Send the new <b>ERP Username</b>:",
+          PASSWORD: "🔑 Send the new <b>ERP Password</b>:",
+          GITHUB_TOKEN: "🔐 Paste your <b>GitHub Personal Access Token</b> (with Actions Read & Write access):",
+          ERP_REPORT_URL: "🌐 Send the new <b>ERP Report URL</b>:",
+          GEMINI_API_KEY: "✨ Paste your new <b>Gemini API Key</b> (for manual photo & /sync_now OCR):",
+          PRIVATE_GROUP_ID: "👥 Send the new <b>Private Telegram Group ID</b> (must start with <code>-</code>, e.g. <code>-1001234567890</code>):",
+          GITHUB_OWNER: "🐙 Send the new <b>GitHub Owner / Username</b>:",
+          GITHUB_REPO: "📦 Send the new <b>GitHub Repository Name</b>:",
+          GITHUB_BRANCH: "🌿 Send the new <b>GitHub Branch Name</b> (e.g. <code>main</code>):",
+          SHEET_TITLE: "📄 Send the new <b>Google Sheet Title</b> (renames the spreadsheet file safely without changing its URL):"
+        };
+
+        if (promptMap[key]) {
+          const parentFolder = (key === "DAILY_TIME" || key === "FESTIVAL_TIME") ? "timings" : "secrets";
+          props.setProperty("WAITING_FOR", key);
+          answerCallbackQuery(cb.id, "Waiting for your input...");
+          const cancelKb = {
+            inline_keyboard: [[
+              { text: "⬅️ Back / Cancel", callback_data: "cfg_cancel_input:" + parentFolder }
+            ]]
+          };
+          editTelegramMessage(cbChatId, cbMsgId, promptMap[key], "HTML", cancelKb);
+        } else {
+          answerCallbackQuery(cb.id);
+        }
+        return HtmlService.createHtmlOutput("OK");
+      }
+
+      if (cbData === "cfg_reset_sel:confirm") {
+        for (let i = 0; i < SELECTOR_KEYS.length; i++) {
+          const sk = SELECTOR_KEYS[i];
+          updateConfig(sk, DEFAULT_CONFIG[sk]);
+        }
+        answerCallbackQuery(cb.id, "Selectors reset!");
+        const v = buildSecretsFolderView();
+        editTelegramMessage(
+          cbChatId,
+          cbMsgId,
+          "🔄 <b>All 7 Selectors reset to defaults!</b>\n\n" + v.text,
+          "HTML",
+          v.keyboard
+        );
+        return HtmlService.createHtmlOutput("OK");
+      }
+
+      // Admin-only: /sync_now interactive picker & execution
+      if (cbData.indexOf("sync_") === 0) {
+        if (cbData === "sync_home") {
+          answerCallbackQuery(cb.id);
+          editTelegramMessage(
+            cbChatId,
+            cbMsgId,
+            "🔄 <b>Sync Now — Select Year</b>\nChoose a <b>Year</b> (or check today) to inspect and sync missing Sheet data or Telegram screenshot:",
+            "HTML",
+            buildSyncYearKeyboard()
+          );
+          return HtmlService.createHtmlOutput("OK");
+        }
+
+        if (cbData.indexOf("sync_yr:") === 0) {
+          const yr = parseInt(cbData.split(":")[1], 10);
+          answerCallbackQuery(cb.id);
+          editTelegramMessage(
+            cbChatId,
+            cbMsgId,
+            "🔄 <b>Sync Now — Year " + yr + "</b>\nSelect a <b>Month</b>:",
+            "HTML",
+            buildSyncMonthKeyboard(yr)
+          );
+          return HtmlService.createHtmlOutput("OK");
+        }
+
+        if (cbData.indexOf("sync_mo:") === 0) {
+          const parts = cbData.split(":");
+          const yr = parseInt(parts[1], 10);
+          const mo = parseInt(parts[2], 10);
+          answerCallbackQuery(cb.id);
+          editTelegramMessage(
+            cbChatId,
+            cbMsgId,
+            "🔄 <b>Sync Now — " + MONTH_NAMES_FULL[mo] + " " + yr + "</b>\nSelect a <b>Date</b>:",
+            "HTML",
+            buildSyncDateKeyboard(yr, mo)
+          );
+          return HtmlService.createHtmlOutput("OK");
+        }
+
+        if (cbData.indexOf("sync_dt:") === 0) {
+          const dStr = cbData.split(":")[1];
+          answerCallbackQuery(cb.id, "Checking " + dStr + "...");
+          const view = buildSyncDiagnosisView(dStr);
+          editTelegramMessage(cbChatId, cbMsgId, view.text, "HTML", view.keyboard);
+          return HtmlService.createHtmlOutput("OK");
+        }
+
+        if (cbData.indexOf("sync_exec:ocr:") === 0) {
+          const dStr = cbData.split(":")[2];
+          answerCallbackQuery(cb.id, "Syncing via OCR...");
+          editTelegramMessage(
+            cbChatId,
+            cbMsgId,
+            "⏳ <b>Syncing " + dStr + " via Gemini OCR...</b>\nReading stored Telegram screenshot and updating Google Sheet.",
+            "HTML"
+          );
+
+          try {
+            const photoRec = getPhotoRecordForDate(dStr);
+            if (!photoRec || !photoRec.file_id) {
+              editTelegramMessage(cbChatId, cbMsgId, "❌ <b>Sync Failed:</b> Stored Telegram screenshot not found for <code>" + dStr + "</code>.", "HTML");
+              return HtmlService.createHtmlOutput("OK");
+            }
+            const imgBytes = getTelegramFileBytes(photoRec.file_id);
+            const extracted = extractStockDataWithGemini(imgBytes);
+            if (!extracted || extracted.length === 0) {
+              const rec = saveSmartAlertLog({
+                date: dStr,
+                code: "sync_ocr_empty",
+                title: "Sync OCR Could Not Read Stock Table",
+                admin_summary: "Gemini OCR could not extract stock numbers from the stored screenshot for " + dStr + ".",
+                tech_log: "extractStockDataWithGemini returned empty array [] for file_id: " + photoRec.file_id
+              });
+              editTelegramMessage(cbChatId, cbMsgId, buildAdminAlertHtml(rec, false), "HTML", buildAdminAlertKeyboard(rec, false));
+              return HtmlService.createHtmlOutput("OK");
+            }
+
+            const resObj = updateSheetWithStockData(extracted, dStr);
+            if (resObj.ok) {
+              editTelegramMessage(
+                cbChatId,
+                cbMsgId,
+                "✅ <b>Sync Complete (" + dStr + ")!</b>\n\n• Extracted <b>" + extracted.length + "</b> location(s) via Gemini OCR from the Telegram screenshot\n• Updated <b>Daily Data Entry</b> & rebuilt <b>Monthly Report</b> cleanly!",
+                "HTML"
+              );
+            } else {
+              const rec = saveSmartAlertLog({
+                date: dStr,
+                code: "sync_ocr_sheet_err",
+                title: "Sync OCR Sheet Write Failed",
+                admin_summary: "Extracted data from screenshot, but updating Google Sheet failed for " + dStr + ".",
+                tech_log: resObj.message
+              });
+              editTelegramMessage(cbChatId, cbMsgId, buildAdminAlertHtml(rec, false), "HTML", buildAdminAlertKeyboard(rec, false));
+            }
+          } catch (ocrErr) {
+            const rec = saveSmartAlertLog({
+              date: dStr,
+              code: "sync_ocr_crash",
+              title: "Sync OCR Error",
+              admin_summary: "Failed to run OCR sync for " + dStr + ". Tap 'View Technical Log' below for details.",
+              tech_log: ocrErr.stack || ocrErr.toString()
+            });
+            editTelegramMessage(cbChatId, cbMsgId, buildAdminAlertHtml(rec, false), "HTML", buildAdminAlertKeyboard(rec, false));
+          }
+          return HtmlService.createHtmlOutput("OK");
+        }
+
+        if (cbData.indexOf("sync_exec:img:") === 0) {
+          const parts = cbData.split(":");
+          const chosenTarget = parts[2];
+          const dStr = parts[3];
+
+          const sheetRows = getSheetRowsForDate(dStr);
+          if (!sheetRows || sheetRows.length === 0) {
+            answerCallbackQuery(cb.id, "No sheet data found!");
+            editTelegramMessage(cbChatId, cbMsgId, "❌ <b>Sync Failed:</b> No Google Sheet rows found for <code>" + dStr + "</code>.", "HTML");
+            return HtmlService.createHtmlOutput("OK");
+          }
+
+          answerCallbackQuery(cb.id, "Generating table image...");
+          PropertiesService.getScriptProperties().setProperty(
+            "PENDING_SYNC_IMAGE_JOB",
+            JSON.stringify({
+              date: dStr,
+              target: chosenTarget,
+              rows: sheetRows,
+              created_ts: Date.now()
+            })
+          );
+
+          editTelegramMessage(
+            cbChatId,
+            cbMsgId,
+            "🖼️ <b>Generating Stock Table Image (" + dStr + ")...</b>\n• <b>Source:</b> Google Sheet (" + sheetRows.length + " location" + (sheetRows.length > 1 ? "s" : "") + ")\n• <b>Target:</b> " + getTargetLabel(chosenTarget) + "\n\nPlease wait ~30 sec.",
+            "HTML"
+          );
+
+          const res = triggerGitHubWorkflow("sync_image", chosenTarget);
+          if (!res.ok) {
+            PropertiesService.getScriptProperties().deleteProperty("PENDING_SYNC_IMAGE_JOB");
+            sendTelegramMessage(cbChatId, "❌ <b>Sync Image Trigger Failed:</b>\n<code>" + escapeHtml(res.error) + "</code>", "HTML");
+          }
+          return HtmlService.createHtmlOutput("OK");
+        }
+      }
+
+      // Admin-only: Group Alerts toggle (works standalone or inside /timings folder)
+      if (cbData.indexOf("grp_alerts:") === 0) {
+        const parts = cbData.split(":");
+        const nextVal = (parts[1] === "true") ? "true" : "false";
+        const showBack = (parts[2] === "1");
+        updateConfig("GROUP_ALERTS_ENABLED", nextVal);
+        answerCallbackQuery(cb.id, nextVal === "true" ? "Group Alerts ON" : "Group Alerts OFF");
+        const view = buildGroupAlertsView(showBack);
+        editTelegramMessage(cbChatId, cbMsgId, view.text, "HTML", view.keyboard);
+        return HtmlService.createHtmlOutput("OK");
+      }
+
+      // Admin-only: /revert_today confirmation buttons
+      if (cbData === "revert_cancel") {
+        answerCallbackQuery(cb.id, "Cancelled");
+        editTelegramMessage(cbChatId, cbMsgId, "❎ <b>Revert cancelled.</b> Nothing was changed.", "HTML");
+        return HtmlService.createHtmlOutput("OK");
+      }
+
+      if (cbData.indexOf("revert_confirm:") === 0) {
+        const targetDate = cbData.split(":")[1];
+        answerCallbackQuery(cb.id, "Reverting " + targetDate + "...");
+        editTelegramMessage(cbChatId, cbMsgId, "⏳ <b>Reverting " + targetDate + "...</b>", "HTML");
+
+        const revRes = revertTodayRunData(targetDate);
+        if (revRes.ok) {
+          let doneMsg = "✅ <b>Reverted " + revRes.date + " Successfully!</b>\n\n";
+          doneMsg += "• <b>Daily Data Entry:</b> Cleared " + revRes.clearedRows + " row(s) for <code>" + revRes.date + "</code>\n";
+          doneMsg += "• <b>Monthly Report:</b> Row auto-hidden\n";
+          doneMsg += "• <b>Telegram Cleanup:</b> Deleted " + revRes.deletedMessages + " message(s) / screenshot(s)\n\n";
+          doneMsg += "<i>All previous dates remain untouched. Tonight's scheduled run will fill today normally.</i>";
+          editTelegramMessage(cbChatId, cbMsgId, doneMsg, "HTML");
+        } else {
+          editTelegramMessage(cbChatId, cbMsgId, "❌ <b>Revert Failed:</b>\n<code>" + escapeHtml(revRes.error) + "</code>", "HTML");
+        }
         return HtmlService.createHtmlOutput("OK");
       }
 
@@ -1336,7 +2586,7 @@ function doPost(e) {
     const chatId = message.chat.id;
     const userId = message.from.id;
 
-    if (chatId !== MY_PRIVATE_GROUP_ID && userId !== MY_ADMIN_USER_ID) {
+    if (chatId !== activeGroupId && userId !== MY_ADMIN_USER_ID) {
       return HtmlService.createHtmlOutput("OK");
     }
 
@@ -1369,19 +2619,42 @@ function doPost(e) {
         return HtmlService.createHtmlOutput("OK");
       }
 
-      const resultMsg = updateSheetWithStockData(extractedData, targetDateStr);
-      const isErrorMsg = resultMsg.indexOf("⚠️") === 0 || resultMsg.indexOf("❌") === 0;
+      savePhotoRecordForDate(targetDateStr, fileId, chatId === activeGroupId ? "group" : "personal");
 
-      if (isErrorMsg) {
-        sendTelegramMessage(MY_ADMIN_USER_ID, resultMsg);
+      const resObj = updateSheetWithStockData(extractedData, targetDateStr);
+      if (!resObj.ok) {
+        dispatchSmartAlert({
+          date: targetDateStr,
+          target: "personal",
+          code: "ocr_sheet_error",
+          title: "Manual Photo OCR Update Failed",
+          admin_summary: "Stock numbers were extracted from the photo, but saving to Google Sheets failed.",
+          group_summary: "Could not save photo stock data to Google Sheets.",
+          tech_log: resObj.message
+        });
       } else {
-        sendTelegramMessage(chatId, resultMsg);
+        const mid = sendTelegramMessage(chatId, resObj.message);
+        if (mid && targetDateStr === getCurrentBusinessDateStr()) {
+          logSentRunMessages(targetDateStr, [{ chat_id: chatId, message_id: mid }]);
+        }
       }
       return HtmlService.createHtmlOutput("OK");
     }
 
   } catch (err) {
-    // Silent catch
+    if (isAutomationPost) {
+      try {
+        dispatchSmartAlert({
+          date: autoTargetDate,
+          target: autoSendTarget,
+          code: "apps_script_crash",
+          title: "Google Sheet Backend Script Error",
+          admin_summary: "An unexpected error occurred in Google Apps Script while saving today's stock report.\n👉 Tap 'View Technical Log' below for details.",
+          group_summary: "Today's stock data could not be saved due to a Google Sheet backend error. Admin has been notified.",
+          tech_log: err.stack || err.toString()
+        });
+      } catch (e2) {}
+    }
   }
   return HtmlService.createHtmlOutput("OK");
 }
@@ -1395,11 +2668,12 @@ function getTelegramFileBytes(fileId) {
 }
 
 function extractStockDataWithGemini(imageBytes) {
+  const activeGeminiKey = getConfig().GEMINI_API_KEY || GEMINI_API_KEY;
   const base64Image = Utilities.base64Encode(imageBytes);
   let activeModels = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
 
   try {
-    const listUrl = "https://generativelanguage.googleapis.com/v1beta/models?key=" + GEMINI_API_KEY;
+    const listUrl = "https://generativelanguage.googleapis.com/v1beta/models?key=" + activeGeminiKey;
     const listRes = UrlFetchApp.fetch(listUrl, { muteHttpExceptions: true });
     const listJson = JSON.parse(listRes.getContentText());
     if (listJson.models && listJson.models.length > 0) {
@@ -1414,7 +2688,7 @@ function extractStockDataWithGemini(imageBytes) {
     }
   } catch (err) {}
 
-  const prompt = `Analyze this image carefully. 
+  const prompt = `Analyze this image carefully.
 Is this a closing stock report?
 If YES, extract the daily stock data for ALL the locations found in the image (whether 1 single location or multiple locations).
 If NO (e.g., it is a random photo, selfie, unrelated document, or irrelevant image), you MUST return exactly an empty JSON array: []
@@ -1422,7 +2696,8 @@ If NO (e.g., it is a random photo, selfie, unrelated document, or irrelevant ima
 Return ONLY a pure valid JSON array of objects without markdown backticks.
 Format if YES:
 [
-  {"location":"Location A","closing_qty":2500,"cost_wo_tax":750000.00,"cost_w_tax":787500.00,"sale_wo_tax":1100000.00,"sale_w_tax":1155000.00}
+  {"location":"Location A","closing_qty":2500,"cost_wo_tax":750000.00,"cost_w_tax":787500.00,"sale_wo_tax":1100000.00,"sale_w_tax":1155000.00},
+  {"location":"Location B","closing_qty":8400,"cost_wo_tax":2450000.00,"cost_w_tax":2572500.00,"sale_wo_tax":3500000.00,"sale_w_tax":3675000.00}
 ]
 Format if NO:
 []`;
@@ -1447,10 +2722,11 @@ Format if NO:
     muteHttpExceptions: true
   };
 
+  const fence = String.fromCharCode(96, 96, 96);
   let lastError = "";
   for (let m = 0; m < activeModels.length; m++) {
     const modelName = activeModels[m];
-    const apiUrl = "https://generativelanguage.googleapis.com/v1beta/models/" + modelName + ":generateContent?key=" + GEMINI_API_KEY;
+    const apiUrl = "https://generativelanguage.googleapis.com/v1beta/models/" + modelName + ":generateContent?key=" + activeGeminiKey;
 
     try {
       const response = UrlFetchApp.fetch(apiUrl, options);
@@ -1460,8 +2736,11 @@ Format if NO:
 
       if (resCode === 200 && respJson.candidates && respJson.candidates[0].content) {
         let rawText = respJson.candidates[0].content.parts[0].text.trim();
-        if (rawText.startsWith("```")) {
-          rawText = rawText.replace(/^```json\s*/i, "").replace(/^```\s*/, "").replace(/\s*```$/, "");
+        if (rawText.startsWith(fence)) {
+          rawText = rawText
+            .replace(new RegExp("^" + fence + "json\\s*", "i"), "")
+            .replace(new RegExp("^" + fence + "\\s*"), "")
+            .replace(new RegExp("\\s*" + fence + "$"), "");
         }
         return JSON.parse(rawText);
       } else if (respJson.error) {
@@ -1537,12 +2816,14 @@ function updateSheetWithStockData(dataArray, targetDateStr) {
   const targetDate = targetDateStr || Utilities.formatDate(new Date(), "Asia/Kolkata", "dd-MM-yyyy");
 
   if (!dataArray || dataArray.length === 0) {
-    return "❌ Error: No stock data received for " + targetDate + ".";
+    return { ok: false, message: "❌ Error: No stock data received for " + targetDate + ".", verification: null };
   }
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(SHEET_NAME);
-  if (!sheet) return "❌ Sheet 'Daily Data Entry' Not Found!";
+  if (!sheet) {
+    return { ok: false, message: "❌ Sheet 'Daily Data Entry' Not Found!", verification: null };
+  }
 
   const targetDateObj = parseDateStrToObj(targetDate) || new Date();
   const numLocations = dataArray.length;
@@ -1609,7 +2890,30 @@ function updateSheetWithStockData(dataArray, targetDateStr) {
   sheet.getRange(startWriteRow, 8, numLocations, 3).setNumberFormat("0.00%");
   sheet.showRows(startWriteRow, numLocations);
 
-  applyDateBlockBorders(sheet);
+  sheet.getRange(startWriteRow, 1, numLocations, 10).setBorder(null, null, false, null, null, null);
+  const blockEndRow = startWriteRow + numLocations - 1;
+  sheet.getRange(blockEndRow, 1, 1, 10).setBorder(
+    null, null, true, null, null, null, "#000000", SpreadsheetApp.BorderStyle.SOLID_MEDIUM
+  );
+  if (startWriteRow > 2) {
+    sheet.getRange(startWriteRow - 1, 1, 1, 10).setBorder(
+      null, null, true, null, null, null, "#000000", SpreadsheetApp.BorderStyle.SOLID_MEDIUM
+    );
+  }
+
+  SpreadsheetApp.flush();
+
+  const savedVals = sheet.getRange(startWriteRow, 1, numLocations, 7).getValues();
+  const vLocs = [];
+  let vQty = 0;
+  let vCostWTax = 0;
+  let vSaleWTax = 0;
+  for (let i = 0; i < savedVals.length; i++) {
+    vLocs.push(String(savedVals[i][1] || "").trim());
+    vQty += (parseFloat(savedVals[i][2]) || 0);
+    vCostWTax += (parseFloat(savedVals[i][4]) || 0);
+    vSaleWTax += (parseFloat(savedVals[i][6]) || 0);
+  }
 
   try {
     const reportSheet = ss.getSheetByName(REPORT_SHEET_NAME);
@@ -1624,7 +2928,17 @@ function updateSheetWithStockData(dataArray, targetDateStr) {
     }
   } catch (repErr) {}
 
-  return "✅ Success! Stock data for " + targetDate + " (" + numLocations + " location" + (numLocations > 1 ? "s" : "") + ") has been updated in the Google Sheet.";
+  return {
+    ok: true,
+    message: "✅ Success! Stock data for " + targetDate + " (" + numLocations + " location" + (numLocations > 1 ? "s" : "") + ") has been updated in the Google Sheet.",
+    verification: {
+      rows: savedVals.length,
+      locations: vLocs,
+      total_qty: Math.round(vQty * 100) / 100,
+      total_cost_w_tax: Math.round(vCostWTax * 100) / 100,
+      total_sale_w_tax: Math.round(vSaleWTax * 100) / 100
+    }
+  };
 }
 
 function rebuildMonthlyReport(selectedValue) {
@@ -1666,8 +2980,8 @@ function rebuildMonthlyReport(selectedValue) {
   const pad = function(n) { return n < 10 ? "0" + n : "" + n; };
   const outputRows = [];
   const mergeRanges = [];
-  const totalRowIndices = [];
-  const blockEndRowIndices = [];
+  const totalA1List = [];
+  const blockEndA1List = [];
   const emptyRowIndices = [];
 
   let currentRow = 4;
@@ -1714,13 +3028,13 @@ function rebuildMonthlyReport(selectedValue) {
         '=IF(D' + totR + '>0,(F' + totR + '-D' + totR + ')/D' + totR + ',"")',
         '=IF(F' + totR + '>0,(F' + totR + '-D' + totR + ')/F' + totR + ',"")'
       ]);
-      totalRowIndices.push(totR);
-      blockEndRowIndices.push(totR);
+      totalA1List.push("A" + totR + ":J" + totR);
+      blockEndA1List.push("A" + totR + ":J" + totR);
       currentRow++;
     } else {
       outputRows.push([dateObj, "", "", "", "", "", "", "", "", ""]);
       emptyRowIndices.push(currentRow);
-      blockEndRowIndices.push(currentRow);
+      blockEndA1List.push("A" + currentRow + ":J" + currentRow);
       currentRow++;
     }
   }
@@ -1760,14 +3074,12 @@ function rebuildMonthlyReport(selectedValue) {
     reportSheet.getRange(mergeRanges[m]).mergeVertically();
   }
 
-  for (let t = 0; t < totalRowIndices.length; t++) {
-    const r = totalRowIndices[t];
-    reportSheet.getRange(r, 1, 1, 10).setBackground("#ffd966").setFontWeight("bold");
+  if (totalA1List.length > 0) {
+    reportSheet.getRangeList(totalA1List).setBackground("#ffd966").setFontWeight("bold");
   }
 
-  for (let b = 0; b < blockEndRowIndices.length; b++) {
-    const r = blockEndRowIndices[b];
-    reportSheet.getRange(r, 1, 1, 10).setBorder(
+  if (blockEndA1List.length > 0) {
+    reportSheet.getRangeList(blockEndA1List).setBorder(
       null, null, true, null, null, null, "#1c4587", SpreadsheetApp.BorderStyle.SOLID_MEDIUM
     );
   }
